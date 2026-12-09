@@ -21,7 +21,11 @@ NO_RESEARCH_GRACE_SECONDS = 90
 NO_RESEARCH_RETRY_INTERVAL = 5
 
 _CITATION_MARKER_RE = re.compile(r"\[([0-9][0-9\s,;\-\u2013\u2014]*)\]")
-_BIBLIOGRAPHY_LINE_RE = re.compile(r"^\s*(\d+)\.\s+(.+)$", re.MULTILINE)
+_BIBLIOGRAPHY_LINE_RE = re.compile(r"^[ \t]*(\d+)\.[ \t]+(.+)[ \t]*$")
+_BIBLIOGRAPHY_HEADING_RE = re.compile(
+    r"(?im)^[ \t]{0,3}(?:#{1,6}[ \t]+)?"
+    r"(?:sources|references|bibliography|works cited|citations)[ \t]*:?[ \t]*$"
+)
 _URL_RE = re.compile(r"https?://[^\s<>\])]+")
 _TRAILING_URL_CHARS = ".,;:!?)]}"
 
@@ -116,14 +120,37 @@ def _parse_citation_numbers(report: str) -> set[int]:
     return numbers
 
 
-def _parse_bibliography_urls(report: str) -> dict[int, str]:
-    """Parse trailing numbered bibliography lines into citation-number URLs."""
+def _parse_bibliography_urls(report: str) -> tuple[dict[int, str], str]:
+    """Resolve only a structurally identified trailing reference section.
+
+    A numbered narrative instruction is not bibliography authority. Require
+    a recognized standalone heading and a terminal block containing only
+    numbered reference entries, each with exactly one URL. We intentionally
+    reject unrecognized/provider-changed formats instead of guessing.
+    """
+    headings = list(_BIBLIOGRAPHY_HEADING_RE.finditer(report))
+    if not headings:
+        return {}, report
+
+    heading = headings[-1]
+    body = report[: heading.start()]
+    tail = report[heading.end() :]
     bibliography: dict[int, str] = {}
-    for match in _BIBLIOGRAPHY_LINE_RE.finditer(report):
+    expected_number = 1
+    for line in tail.splitlines():
+        if not line.strip():
+            continue
+        match = _BIBLIOGRAPHY_LINE_RE.fullmatch(line)
+        if not match:
+            return {}, report
+        number = int(match.group(1))
         urls = _extract_urls(match.group(2))
-        if urls:
-            bibliography[int(match.group(1))] = urls[-1]
-    return bibliography
+        if number != expected_number or len(urls) != 1:
+            return {}, report
+        bibliography[number] = urls[0]
+        expected_number += 1
+
+    return bibliography, body
 
 
 def _source_url(source: object) -> str:
@@ -159,40 +186,27 @@ def _is_importable_source(source: object) -> bool:
 
 
 def _derive_cited_source_positions(report: str, sources: list[object]) -> set[int]:
-    """Resolve report citations to source list positions."""
+    """Authorize only sources identified by an unambiguous numbered citation.
+
+    Explicit inline [n] markers must resolve to exactly one numbered
+    bibliography URL, which in turn must identify exactly one source. URLs
+    elsewhere in the report and title prose are not citation authorization.
+    """
     if not report or not sources:
         return set()
 
     url_to_positions = _source_positions_by_url(sources)
-    strong_positions: set[int] = set()
-    bibliography = _parse_bibliography_urls(report)
-
-    for citation_number in _parse_citation_numbers(report):
+    # Only a recognized trailing references block can bind citation markers.
+    # Without that structure, even a numbered narrative line is not evidence.
+    bibliography, body = _parse_bibliography_urls(report)
+    cited_positions: set[int] = set()
+    for citation_number in _parse_citation_numbers(body):
         url = bibliography.get(citation_number)
-        if url:
-            strong_positions.update(url_to_positions.get(url, []))
-
-    for url in _extract_urls(report):
-        strong_positions.update(url_to_positions.get(url, []))
-
-    cited_positions = set(strong_positions)
-    report_lower = report.lower()
-    title_to_positions: defaultdict[str, list[int]] = defaultdict(list)
-    for position, source in enumerate(sources):
-        title = _source_title(source).lower()
-        if len(title) >= 8:
-            title_to_positions[title].append(position)
-
-    for title, positions in title_to_positions.items():
-        # Use whitespace/boundary anchors to prevent substring false positives
-        # (e.g. "analysis" matching inside "psychoanalysis"). We avoid \b because
-        # it fails when titles start or end with non-word characters like ( ) [ ].
-        pattern = rf"(?:^|\s){re.escape(title)}(?:\s|$)"
-        if re.search(pattern, report_lower) and not any(
-            position in strong_positions for position in positions
-        ):
-            cited_positions.update(positions)
-
+        if not url:
+            continue
+        positions = url_to_positions.get(url, [])
+        if len(positions) == 1:
+            cited_positions.add(positions[0])
     return cited_positions
 
 
@@ -550,13 +564,19 @@ def import_research(
             all_sources,
         )
         cited_sources = [
-            source for position, source in enumerate(all_sources) if position in cited_positions
+            source
+            for position, source in enumerate(all_sources)
+            if position in cited_positions and _is_importable_source(source)
         ]
-        sources_to_import = (
-            cited_sources
-            if cited_sources and any(_is_importable_source(source) for source in cited_sources)
-            else all_sources
-        )
+        if not cited_sources:
+            raise ValidationError(
+                "No verifiable cited sources available; nothing was imported.",
+                user_message=(
+                    "No importable cited sources were found. "
+                    "Omit cited_only to request importing all sources explicitly."
+                ),
+            )
+        sources_to_import = cited_sources
     elif source_indices is not None:
         sources_to_import = [
             all_sources[idx] for idx in source_indices if 0 <= idx < len(all_sources)
