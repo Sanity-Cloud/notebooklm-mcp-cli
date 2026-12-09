@@ -103,9 +103,13 @@ def test_manual_import_requires_task_id_before_provider_access(command):
     importer.assert_not_called()
 
 
-def test_manual_import_with_explicit_id_preserves_selected_task():
+@pytest.mark.parametrize("command", [research_cli.app, verbs_research_app])
+def test_manual_import_with_explicit_id_preserves_selected_task(command):
     alias = MagicMock()
-    alias.resolve.side_effect = lambda value: value
+    # A colliding task-name alias MUST NOT retarget the literal task ID.
+    alias.resolve.side_effect = lambda value: (
+        "resolved-notebook-id" if value == "synthetic-nb" else "wrong-task-B"
+    )
     client = MagicMock()
     client.__enter__.return_value = client
     with (
@@ -121,5 +125,6 @@ def test_manual_import_with_explicit_id_preserves_selected_task():
     assert result.exit_code == 0, result.output
     importer.assert_called_once()
     args = importer.call_args.args
-    assert args[1:] == ("synthetic-nb", "chosen-task-A")
+    assert args[1:] == ("resolved-notebook-id", "chosen-task-A")
+    alias.resolve.assert_called_once_with("synthetic-nb")
     client.poll_research.assert_not_called()

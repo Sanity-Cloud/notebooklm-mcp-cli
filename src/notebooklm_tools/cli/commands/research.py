@@ -372,10 +372,11 @@ def import_research(
 
         notebook_id = get_alias_manager().resolve(notebook_id)
 
-        if not task_id.strip():
-            console.print("[red]Error:[/red] Exact research task ID is required.")
+        # Research task IDs are opaque provider identifiers, not local aliases.
+        # Never silently retarget a mutation through mutable alias state.
+        if not task_id.strip() or task_id != task_id.strip():
+            console.print("[red]Error:[/red] Exact unmodified research task ID is required.")
             raise typer.Exit(1)
-        task_id = get_alias_manager().resolve(task_id)
 
         with get_client(profile) as client:
             result = research_service.import_research(

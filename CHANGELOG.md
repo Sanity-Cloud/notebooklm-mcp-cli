@@ -19,7 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Research progress and explicitly requested manual import remain available.
   Manual CLI import now **requires an exact task ID** in both command forms;
   omission fails before any provider access, rather than selecting the first
-  returned research task. Before manual import, reconcile the original
+  returned research task. Task IDs are passed literally, without local alias
+  resolution or whitespace normalization. Before manual import, reconcile the original
   task/account and existing notebook sources. Never blindly replay an
   uncertain provider write.
 - Missing and mismatched task IDs expose distinct `task_not_found` and
