@@ -60,25 +60,17 @@ def test_bad_explicit_task_id_rejected_before_client_access(app, invalid_id):
 @pytest.mark.parametrize(
     "app", [research_cli.app, verbs.research_app], ids=["noun-first", "verb-first"]
 )
-def test_omitted_task_id_keeps_existing_auto_detect_behavior(app):
-    alias = MagicMock()
-    alias.resolve.return_value = "notebook-uuid"
-    client = MagicMock()
-    client.__enter__.return_value = client
-    client.poll_research.return_value = {"status": "completed", "task_id": "detected-task"}
-
+def test_omitted_task_id_is_rejected_before_client_access(app):
+    # The fork deliberately requires the original explicit task ID for any
+    # mutation. The upstream auto-detect compatibility behavior is unsafe here.
     with (
-        patch.object(research_cli, "get_alias_manager", return_value=alias),
-        patch.object(research_cli, "get_client", return_value=client),
-        patch.object(
-            research_cli.research_service,
-            "import_research",
-            return_value={"message": "imported", "imported_sources": []},
-        ) as importer,
+        patch.object(research_cli, "get_alias_manager") as alias,
+        patch.object(research_cli, "get_client") as client,
+        patch.object(research_cli.research_service, "import_research") as importer,
     ):
         result = CliRunner().invoke(app, ["import", "book-alias"])
 
-    assert result.exit_code == 0, result.output
-    alias.resolve.assert_called_once_with("book-alias")
-    client.poll_research.assert_called_once_with("notebook-uuid")
-    assert importer.call_args.args[:3] == (client, "notebook-uuid", "detected-task")
+    assert result.exit_code == 2, result.output
+    alias.assert_not_called()
+    client.assert_not_called()
+    importer.assert_not_called()
