@@ -339,9 +339,7 @@ def _display_research_status(result: dict, compact: bool) -> None:
 @app.command("import")
 def import_research(
     notebook_id: str = typer.Argument(..., help="Notebook ID"),
-    task_id: str | None = typer.Argument(
-        None, help="Research task ID (auto-detects if not provided)"
-    ),
+    task_id: str = typer.Argument(..., help="Exact research task ID (required for import)"),
     indices: str | None = typer.Option(
         None,
         "--indices",
@@ -364,8 +362,8 @@ def import_research(
     """
     Import discovered sources from a completed research task.
 
-    If TASK_ID is not provided, automatically imports from the first
-    available completed or in-progress research task.
+    TASK_ID is required. Never infer a mutation target from the first,
+    newest or in-progress provider research task.
     """
     try:
         source_indices = None
@@ -374,31 +372,12 @@ def import_research(
 
         notebook_id = get_alias_manager().resolve(notebook_id)
 
+        if not task_id.strip():
+            console.print("[red]Error:[/red] Exact research task ID is required.")
+            raise typer.Exit(1)
+        task_id = get_alias_manager().resolve(task_id)
+
         with get_client(profile) as client:
-            # Auto-detect task ID if not provided (CLI-only UX convenience)
-            if not task_id:
-                research = client.poll_research(notebook_id)
-                if not research or research.get("status") == "no_research":
-                    console.print("[red]Error:[/red] No research tasks found for this notebook.")
-                    console.print(
-                        "[dim]Start a research task first with 'nlm research start'.[/dim]"
-                    )
-                    raise typer.Exit(1)
-
-                task_id = research.get("task_id")
-                if not task_id:
-                    tasks = research.get("tasks", [])
-                    if tasks:
-                        task_id = tasks[0].get("task_id")
-
-                if not task_id:
-                    console.print("[red]Error:[/red] Could not determine task ID.")
-                    raise typer.Exit(1)
-
-                console.print(f"[dim]Using task: {task_id}[/dim]")
-            else:
-                task_id = get_alias_manager().resolve(task_id)
-
             result = research_service.import_research(
                 client,
                 notebook_id,

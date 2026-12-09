@@ -17,8 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   No automatic import RPC runs until a verified authenticated principal and
   immutable research-start operation identity have been implemented and tested.
 - Research progress and explicitly requested manual import remain available.
-  Before manual import, reconcile the original task/account and existing
-  notebook sources, and never blindly replay an uncertain provider write.
+  Manual CLI import now **requires an exact task ID** in both command forms;
+  omission fails before any provider access, rather than selecting the first
+  returned research task. Before manual import, reconcile the original
+  task/account and existing notebook sources. Never blindly replay an
+  uncertain provider write.
 - Missing and mismatched task IDs expose distinct `task_not_found` and
   `identity_unresolved` states; account/operation failures report
   `blocked_identity` instead of a misleading successful import.

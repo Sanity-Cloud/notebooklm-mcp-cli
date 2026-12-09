@@ -7,6 +7,7 @@ from rich.console import Console
 from typer.testing import CliRunner
 
 from notebooklm_tools.cli.commands import research as research_cli
+from notebooklm_tools.cli.commands.verbs import research_app as verbs_research_app
 
 
 @pytest.mark.parametrize(
@@ -86,3 +87,39 @@ def test_start_auto_import_rejects_before_provider_mutation(import_state, expect
     start.assert_not_called()
     manual_import.assert_not_called()
     poll.assert_not_called()
+
+
+@pytest.mark.parametrize("command", [research_cli.app, verbs_research_app])
+def test_manual_import_requires_task_id_before_provider_access(command):
+    """Omitting the target ID cannot select the first task or issue an import."""
+    with (
+        patch.object(research_cli, "get_client") as get_client,
+        patch.object(research_cli.research_service, "import_research") as importer,
+    ):
+        result = CliRunner().invoke(command, ["import", "synthetic-nb"])
+    assert result.exit_code != 0
+    assert "TASK_ID" in result.output or "TASK-ID" in result.output
+    get_client.assert_not_called()
+    importer.assert_not_called()
+
+
+def test_manual_import_with_explicit_id_preserves_selected_task():
+    alias = MagicMock()
+    alias.resolve.side_effect = lambda value: value
+    client = MagicMock()
+    client.__enter__.return_value = client
+    with (
+        patch.object(research_cli, "get_alias_manager", return_value=alias),
+        patch.object(research_cli, "get_client", return_value=client),
+        patch.object(
+            research_cli.research_service,
+            "import_research",
+            return_value={"message": "Synthetic import accepted", "imported_sources": []},
+        ) as importer,
+    ):
+        result = CliRunner().invoke(research_cli.app, ["import", "synthetic-nb", "chosen-task-A"])
+    assert result.exit_code == 0, result.output
+    importer.assert_called_once()
+    args = importer.call_args.args
+    assert args[1:] == ("synthetic-nb", "chosen-task-A")
+    client.poll_research.assert_not_called()

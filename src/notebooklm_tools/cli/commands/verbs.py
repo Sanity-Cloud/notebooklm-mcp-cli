@@ -968,9 +968,7 @@ def research_start_verb(
 @research_app.command("import")
 def research_import_verb(
     notebook: str = typer.Argument(..., help="Notebook ID or alias"),
-    task_id: str | None = typer.Argument(
-        None, help="Research task ID (auto-detects if not provided)"
-    ),
+    task_id: str = typer.Argument(..., help="Exact research task ID (required for import)"),
     indices: str | None = typer.Option(
         None, "--indices", "-i", help="Comma-separated indices of sources to import (default: all)"
     ),
