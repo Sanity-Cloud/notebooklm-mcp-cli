@@ -93,13 +93,30 @@ class ResearchMixin(BaseClient):
         Args:
             notebook_id: The notebook UUID
             target_task_id: Optional specific task ID to poll for
-            target_query: Optional query text for fallback matching when task_id
-                changes (deep research may mutate task_id internally).
-                Contributed by @saitrogen (PR #15).
+            target_query: Optional query text for selecting a task only when
+                target_task_id is omitted. Never use query similarity to replace
+                an explicitly requested task ID (even if deep research changes IDs).
 
         Returns:
             Dict with status, sources, and summary when complete
         """
+        # None means discovery; an explicitly supplied invalid ID must never
+        # fall through to query-only or first-task selection.
+        if target_task_id is not None and (
+            not isinstance(target_task_id, str)
+            or not target_task_id.strip()
+            or target_task_id != target_task_id.strip()
+        ):
+            return {
+                "status": "no_research",
+                "task_id": None,
+                "error_code": "invalid_research_task_id",
+                "message": "An exact, unmodified research task ID is required.",
+                "sources": [],
+                "source_count": 0,
+                "report": "",
+            }
+
         # Poll params: [null, null, "notebook_id"]
         params = [None, None, notebook_id]
         result = self._call_rpc(self.RPC_POLL_RESEARCH, params, f"/notebook/{notebook_id}")
@@ -184,14 +201,10 @@ class ResearchMixin(BaseClient):
                 }
             )
 
-        if not research_tasks:
-            return {"status": "no_research", "message": "No active research found"}
-
-        # Explicit task IDs are provenance boundaries, never selection hints.
-        # Deep research can mutate a provider ID, but guessing the newest,
-        # sole, in-progress, or query-matched task risks returning another user's
-        # or another request's research. Require external reconciliation instead.
-        if target_task_id:
+        if target_task_id is not None:
+            # Deep research may change its provider ID (issues #69/#106), but
+            # a requested ID is an identity boundary, not a selection hint.
+            # Returning a different task could disclose or import its sources.
             for task in research_tasks:
                 if task["task_id"] == target_task_id:
                     return task
@@ -199,11 +212,14 @@ class ResearchMixin(BaseClient):
                 "status": "no_research",
                 "task_id": target_task_id,
                 "error_code": "research_task_not_found",
-                "message": "Requested research task was not found; no other task was selected.",
+                "message": "Requested research task ID was not found; no substitute was selected.",
                 "sources": [],
                 "source_count": 0,
                 "report": "",
             }
+
+        if not research_tasks:
+            return {"status": "no_research", "message": "No active research found"}
 
         # If only target_query provided (no task_id), match by query
         if target_query:

@@ -78,6 +78,10 @@ def research_status(
             returns a typed blocked/identity-unresolved result without importing.
             If False (default), returns an explicit manual-import guidance hint.
     """
+    if task_id is not None and (
+        not isinstance(task_id, str) or not task_id.strip() or task_id != task_id.strip()
+    ):
+        return error_result("Provide a nonblank, unmodified research task ID.")
     try:
         client = get_client()
         result = research_service.poll_research(

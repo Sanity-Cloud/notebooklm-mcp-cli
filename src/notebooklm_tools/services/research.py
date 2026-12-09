@@ -346,6 +346,17 @@ def poll_research(
     Raises:
         ServiceError: If the poll fails
     """
+    # Reject explicit malformed IDs before calling any client, including
+    # customized clients that may not implement core's fail-closed contract.
+    # None alone signals query-only / unfiltered discovery.
+    if task_id is not None and (
+        not isinstance(task_id, str) or not task_id.strip() or task_id != task_id.strip()
+    ):
+        raise ValidationError(
+            "Exact, unmodified research task ID is required.",
+            user_message="Provide a nonblank, unmodified research task ID.",
+        )
+
     blocking = max_wait > 0
     started = time.monotonic() if blocking else 0
     deadline = started + max_wait if blocking else 0
@@ -405,6 +416,7 @@ def poll_research(
             "status": "no_research",
             "notebook_id": notebook_id,
             "task_id": task_id,
+            "error_code": "research_task_not_found",
             "sources_found": 0,
             "sources": [],
             "report": "",
@@ -444,9 +456,9 @@ def poll_research(
             import_state = "identity_unresolved"
             import_error = "import_task_identity_required"
         elif not isinstance(completed_task_id, str) or completed_task_id != task_id:
-            # Core polling can fall back to a different task when the provider
-            # mutates IDs. That fallback is acceptable for display, never for
-            # a non-idempotent import of an unproven task.
+            # Preserve this identity check even when core polling enforces it.
+            # A custom client must never authorize a non-idempotent import
+            # against a task different from the caller's original ID.
             imported = None
             import_state = "identity_unresolved"
             import_error = "import_task_mismatch"
@@ -478,6 +490,13 @@ def poll_research(
             else None
         ),
     }
+    if result.get("error_code") == "research_task_not_found":
+        response["error_code"] = "research_task_not_found"
+        response["message"] = result.get("message")
+        response["next_action"] = (
+            "Reconcile the original task ID before polling or importing sources; "
+            "do not select a different task."
+        )
     if import_error is not None:
         response["import_error"] = import_error
         if import_error == "import_task_identity_required":
