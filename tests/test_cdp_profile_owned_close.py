@@ -58,6 +58,7 @@ def test_launch_chrome_process_matches_upstream_and_defers_navigation_to_cdp(mon
 
     class FakeProcess:
         pid = 1234
+        stderr = None  # Popen-compatible process without a captured stderr stream.
 
     monkeypatch.setattr(cdp, "get_chrome_path", lambda: "chrome")
     monkeypatch.setattr(cdp, "_get_profile_dir_for_launch", lambda _path, _profile: tmp_path)

@@ -101,7 +101,7 @@ source_add(
 
 | Tool | Description |
 |------|-------------|
-| `notebook_query` | Ask AI about sources in notebook; citation references include native chunk IDs when present |
+| `notebook_query` | Ask AI about sources in notebook; citation references may include an opaque provider passage ID in `chunk_id` (not guaranteed unique or stable) |
 | `notebook_query_start` | Start a query asynchronously for source-heavy notebooks or long-running questions |
 | `notebook_query_status` | Poll an async query started with `notebook_query_start` |
 | `chat_configure` | Set chat goal and response length |
@@ -130,7 +130,7 @@ transport failure.
 | `studio_create` | **Unified** - Create any artifact type |
 | `studio_status` | Check generation progress |
 | `studio_delete` | Delete artifact (requires `confirm=True`) |
-| `studio_revise` | Revise slides in existing deck (requires `confirm=True`) |
+| `studio_revise` | Revise slides in a deck, or change/add/delete/reorder comic pages; creates a new artifact (requires `confirm=True`) |
 | `report` | **Unified** - Interactive report elements: `action=get` (markdown + elements), `elements` (list; optional `wait_for`, `include_content`), `generate` (validate a plan; runs with `confirm=True`) |
 
 **`studio_create` artifact types:**
@@ -143,6 +143,21 @@ transport failure.
 - `slide_deck` - Presentation slides
 - `infographic` - Visual infographic
 - `data_table` - Structured data table
+- `comic` - Comic (PDF). Options: `comic_style` (default, watercolor, kawaii, fantasy), `comic_length` (one_page, medium, long), `orientation` (landscape, portrait), `language`, `focus_prompt`. Generation takes about 2-15 minutes, and comics are rolled out per Google account.
+
+```python
+# Preview first (confirm=False), then create after the user approves
+studio_create(notebook_id, artifact_type="comic", comic_style="watercolor",
+              comic_length="medium", orientation="portrait")
+studio_create(notebook_id, artifact_type="comic", comic_style="watercolor",
+              comic_length="medium", orientation="portrait", confirm=True)
+# Poll studio_status until the comic is "completed" (comic_url and comic_page_count
+# appear in the status output), then download it:
+download_artifact(notebook_id, "comic", "my-comic.pdf", wait=True, wait_timeout=1200)
+```
+
+Comics take 2-15 minutes, so use `wait=True` with `wait_timeout>=1200` right
+after creating one. The default 180 s budget is too short.
 
 **Interactive reports (type 11):** create with
 `studio_create(artifact_type="report", report_format="Interactive", report_template="learning_overview", custom_prompt="...", confirm=True)`.
@@ -191,7 +206,7 @@ Omit `steering_prompt` to use the element card's description (same as a plain
 | `download_all_artifacts` | Download every completed artifact of a notebook — or every notebook with `all_notebooks=True` — into per-notebook folders |
 
 **`download_artifact` types:**
-`audio`, `video`, `report`, `mind_map`, `slide_deck`, `infographic`, `data_table`, `data_table_xlsx`, `quiz`, `flashcards`
+`audio`, `video`, `report`, `mind_map`, `slide_deck`, `infographic`, `comic` (PDF), `data_table`, `data_table_xlsx`, `quiz`, `flashcards`
 
 ### Exports (1 tool)
 
@@ -204,7 +219,7 @@ Omit `steering_prompt` to use the element card's description (same as a plain
 | Tool | Description |
 |------|-------------|
 | `research_start` | Start web/Drive research |
-| `research_status` | Poll research progress; with `auto_import=True`, reports `import_error` and a reconciliation hint if importing sources is unconfirmed |
+| `research_status` | Poll progress; `import_state` is `not_requested`, `not_attempted`, `confirmed`, `unconfirmed`, or `guard_unavailable`. Unconfirmed results carry the stable `import_error=import_unconfirmed` and a reconciliation hint; do **not** retry an uncertain import blindly. Automatic imports require the original research task ID and use a durable exclusive local claim keyed by profile, notebook and that original task: repeated `auto_import=True` polls cannot resubmit the same task from clients sharing that storage. A crash, uncertain provider result or unavailable claim storage fails closed and requires manual reconciliation. This does **not** deduplicate other installations, external clients or explicit `research_import` calls. Provider task-ID mismatches are blocked, not guessed; POSIX parent directories are synced, but Windows power-loss durability still needs native verification. |
 | `research_import` | Import discovered sources (`timeout` and `cited_only` supported) |
 
 ### Notes (1 unified tool)
@@ -360,8 +375,10 @@ tag(action="select", query="ai research")  # Find notebooks by tag match
 ### Research → Podcast
 
 ```
-1. research_start(query="AI trends 2026", mode="deep")
-2. research_status(notebook_id, auto_import=True)  # waits up to 15 min, imports automatically
+1. research_start(query="AI trends 2026", mode="deep")  # retain original task_id
+2. research_status(notebook_id, task_id=original_task_id, auto_import=True)
+# Automatic import fails closed if provider task_id changed or cannot be bound.
+# Verify the task association before any separate manual import.
 # Or review sources first, then import manually:
 2a. research_status(notebook_id)  # waits up to 15 min, returns next_action hint
 2b. research_import(notebook_id, task_id, cited_only=True, timeout=600)  # optional cited subset
