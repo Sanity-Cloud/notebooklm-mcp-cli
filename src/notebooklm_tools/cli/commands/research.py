@@ -199,11 +199,13 @@ def check_status(
     poll_interval: int = typer.Option(
         30,
         "--poll-interval",
+        min=1,
         help="Seconds between status checks",
     ),
     max_wait: int = typer.Option(
         300,
         "--max-wait",
+        min=0,
         help="Maximum seconds to wait (0 for single check)",
     ),
     profile: str | None = typer.Option(None, "--profile", "-p", help="Profile to use"),
@@ -215,9 +217,11 @@ def check_status(
     Use --max-wait 0 for a single status check.
     """
     try:
+        if task_id is not None and (not task_id.strip() or task_id != task_id.strip()):
+            console.print("[red]Error:[/red] Exact, unmodified research task ID is required.")
+            raise typer.Exit(1)
+        # Notebook aliases are supported; research task IDs are opaque provider IDs.
         notebook_id = get_alias_manager().resolve(notebook_id)
-        if task_id:
-            task_id = get_alias_manager().resolve(task_id)
 
         # Polling loop is a CLI-only presentation concern (progress spinners)
         if max_wait > 0:
@@ -230,9 +234,9 @@ def check_status(
 
                 import time
 
-                elapsed = 0
+                deadline = time.monotonic() + max_wait
                 with get_client(profile) as client:
-                    while elapsed < max_wait:
+                    while True:
                         result = research_service.poll_research(
                             client,
                             notebook_id,
@@ -241,8 +245,10 @@ def check_status(
                         )
                         if result["status"] == "completed":
                             break
-                        time.sleep(poll_interval)
-                        elapsed += poll_interval
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            break
+                        time.sleep(min(poll_interval, remaining))
         else:
             with get_client(profile) as client:
                 result = research_service.poll_research(
@@ -369,6 +375,12 @@ def import_research(
         source_indices = None
         if indices:
             source_indices = [int(i.strip()) for i in indices.split(",")]
+
+        # Task IDs are opaque provider identifiers, not notebook aliases.
+        # Reject modified explicit IDs before opening a client or resolving a notebook.
+        if task_id is not None and (not task_id.strip() or task_id != task_id.strip()):
+            console.print("[red]Error:[/red] Exact, unmodified research task ID is required.")
+            raise typer.Exit(1)
 
         notebook_id = get_alias_manager().resolve(notebook_id)
 

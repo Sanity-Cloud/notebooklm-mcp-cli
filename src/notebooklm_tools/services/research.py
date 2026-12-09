@@ -8,7 +8,8 @@ from ..core.client import NotebookLMClient
 from ..core.constants import RESULT_TYPE_DEEP_REPORT
 from ..core.errors import RPCDriftError, RPCError
 from ._compat import TypedDict
-from .errors import ServiceError, ValidationError
+from ._research_import_guard import import_once
+from .errors import ConflictError, ServiceError, ValidationError
 
 VALID_SOURCES = ("web", "drive")
 VALID_MODES = ("fast", "deep")
@@ -21,7 +22,11 @@ NO_RESEARCH_GRACE_SECONDS = 90
 NO_RESEARCH_RETRY_INTERVAL = 5
 
 _CITATION_MARKER_RE = re.compile(r"\[([0-9][0-9\s,;\-\u2013\u2014]*)\]")
-_BIBLIOGRAPHY_LINE_RE = re.compile(r"^\s*(\d+)\.\s+(.+)$", re.MULTILINE)
+_BIBLIOGRAPHY_LINE_RE = re.compile(r"^[ \t]*(\d+)\.[ \t]+(.+)[ \t]*$")
+_BIBLIOGRAPHY_HEADING_RE = re.compile(
+    r"(?im)^[ \t]{0,3}(?:#{1,6}[ \t]+)?"
+    r"(?:sources|references|bibliography|works cited|citations)[ \t]*:?[ \t]*$"
+)
 _URL_RE = re.compile(r"https?://[^\s<>\])]+")
 _TRAILING_URL_CHARS = ".,;:!?)]}"
 
@@ -116,14 +121,37 @@ def _parse_citation_numbers(report: str) -> set[int]:
     return numbers
 
 
-def _parse_bibliography_urls(report: str) -> dict[int, str]:
-    """Parse trailing numbered bibliography lines into citation-number URLs."""
+def _parse_bibliography_urls(report: str) -> tuple[dict[int, str], str]:
+    """Resolve only a structurally identified trailing reference section.
+
+    A numbered narrative instruction is not bibliography authority. Require
+    a recognized standalone heading and a terminal block containing only
+    numbered reference entries, each with exactly one URL. We intentionally
+    reject unrecognized/provider-changed formats instead of guessing.
+    """
+    headings = list(_BIBLIOGRAPHY_HEADING_RE.finditer(report))
+    if not headings:
+        return {}, report
+
+    heading = headings[-1]
+    body = report[: heading.start()]
+    tail = report[heading.end() :]
     bibliography: dict[int, str] = {}
-    for match in _BIBLIOGRAPHY_LINE_RE.finditer(report):
+    expected_number = 1
+    for line in tail.splitlines():
+        if not line.strip():
+            continue
+        match = _BIBLIOGRAPHY_LINE_RE.fullmatch(line)
+        if not match:
+            return {}, report
+        number = int(match.group(1))
         urls = _extract_urls(match.group(2))
-        if urls:
-            bibliography[int(match.group(1))] = urls[-1]
-    return bibliography
+        if number != expected_number or len(urls) != 1:
+            return {}, report
+        bibliography[number] = urls[0]
+        expected_number += 1
+
+    return bibliography, body
 
 
 def _source_url(source: object) -> str:
@@ -159,40 +187,27 @@ def _is_importable_source(source: object) -> bool:
 
 
 def _derive_cited_source_positions(report: str, sources: list[object]) -> set[int]:
-    """Resolve report citations to source list positions."""
+    """Authorize only sources identified by an unambiguous numbered citation.
+
+    Explicit inline [n] markers must resolve to exactly one numbered
+    bibliography URL, which in turn must identify exactly one source. URLs
+    elsewhere in the report and title prose are not citation authorization.
+    """
     if not report or not sources:
         return set()
 
     url_to_positions = _source_positions_by_url(sources)
-    strong_positions: set[int] = set()
-    bibliography = _parse_bibliography_urls(report)
-
-    for citation_number in _parse_citation_numbers(report):
+    # Only a recognized trailing references block can bind citation markers.
+    # Without that structure, even a numbered narrative line is not evidence.
+    bibliography, body = _parse_bibliography_urls(report)
+    cited_positions: set[int] = set()
+    for citation_number in _parse_citation_numbers(body):
         url = bibliography.get(citation_number)
-        if url:
-            strong_positions.update(url_to_positions.get(url, []))
-
-    for url in _extract_urls(report):
-        strong_positions.update(url_to_positions.get(url, []))
-
-    cited_positions = set(strong_positions)
-    report_lower = report.lower()
-    title_to_positions: defaultdict[str, list[int]] = defaultdict(list)
-    for position, source in enumerate(sources):
-        title = _source_title(source).lower()
-        if len(title) >= 8:
-            title_to_positions[title].append(position)
-
-    for title, positions in title_to_positions.items():
-        # Use whitespace/boundary anchors to prevent substring false positives
-        # (e.g. "analysis" matching inside "psychoanalysis"). We avoid \b because
-        # it fails when titles start or end with non-word characters like ( ) [ ].
-        pattern = rf"(?:^|\s){re.escape(title)}(?:\s|$)"
-        if re.search(pattern, report_lower) and not any(
-            position in strong_positions for position in positions
-        ):
-            cited_positions.update(positions)
-
+        if not url:
+            continue
+        positions = url_to_positions.get(url, [])
+        if len(positions) == 1:
+            cited_positions.add(positions[0])
     return cited_positions
 
 
@@ -332,6 +347,17 @@ def poll_research(
     Raises:
         ServiceError: If the poll fails
     """
+    # Reject explicit malformed IDs before calling any client, including
+    # customized clients that may not implement core's fail-closed contract.
+    # None alone signals query-only / unfiltered discovery.
+    if task_id is not None and (
+        not isinstance(task_id, str) or not task_id.strip() or task_id != task_id.strip()
+    ):
+        raise ValidationError(
+            "Exact, unmodified research task ID is required.",
+            user_message="Provide a nonblank, unmodified research task ID.",
+        )
+
     blocking = max_wait > 0
     started = time.monotonic() if blocking else 0
     deadline = started + max_wait if blocking else 0
@@ -391,6 +417,7 @@ def poll_research(
             "status": "no_research",
             "notebook_id": notebook_id,
             "task_id": task_id,
+            "error_code": "research_task_not_found",
             "sources_found": 0,
             "sources": [],
             "report": "",
@@ -430,9 +457,9 @@ def poll_research(
             import_state = "identity_unresolved"
             import_error = "import_task_identity_required"
         elif not isinstance(completed_task_id, str) or completed_task_id != task_id:
-            # Core polling can fall back to a different task when the provider
-            # mutates IDs. That fallback is acceptable for display, never for
-            # a non-idempotent import of an unproven task.
+            # Preserve this identity check even when core polling enforces it.
+            # A custom client must never authorize a non-idempotent import
+            # against a task different from the caller's original ID.
             imported = None
             import_state = "identity_unresolved"
             import_error = "import_task_mismatch"
@@ -464,6 +491,13 @@ def poll_research(
             else None
         ),
     }
+    if result.get("error_code") == "research_task_not_found":
+        response["error_code"] = "research_task_not_found"
+        response["message"] = result.get("message")
+        response["next_action"] = (
+            "Reconcile the original task ID before polling or importing sources; "
+            "do not select a different task."
+        )
     if import_error is not None:
         response["import_error"] = import_error
         if import_error == "import_task_identity_required":
@@ -498,31 +532,25 @@ def poll_research(
     return response
 
 
-def import_research(
+def _prepare_research_import(
     client: NotebookLMClient,
     notebook_id: str,
     task_id: str,
-    source_indices: list[int] | None = None,
-    timeout: float = 300.0,
-    cited_only: bool = False,
-) -> ResearchImportResult:
-    """Import discovered sources from a completed research task.
+    source_indices: list[int] | None,
+    cited_only: bool,
+) -> list[dict]:
+    """Read-only validation/selection before reserving a non-idempotent write.
 
-    Args:
-        client: Authenticated NotebookLM client
-        notebook_id: Notebook UUID
-        task_id: Research task ID
-        source_indices: Indices of sources to import (default: all)
-        timeout: HTTP timeout in seconds (default: 300s)
-        cited_only: Import only sources cited by the research report.
-            Overrides source_indices when enabled.
-
-    Returns:
-        ResearchImportResult
-
-    Raises:
-        ServiceError: If import fails or no sources available
+    The returned provider task ID must exactly match the original caller ID;
+    query/alias fallback never authorizes a mutation. This step is intentionally
+    before the claim so invalid/incomplete research does not poison a journal.
     """
+    if not isinstance(task_id, str) or not task_id.strip() or task_id != task_id.strip():
+        raise ValidationError(
+            "Exact, unmodified research task ID is required.",
+            user_message="Provide the original, unmodified research task ID.",
+        )
+
     try:
         research_result = client.poll_research(
             notebook_id=notebook_id,
@@ -531,10 +559,19 @@ def import_research(
     except Exception as e:
         raise ServiceError(f"Failed to retrieve research results: {e}") from e
 
-    if not research_result or research_result.get("status") == "no_research":
+    if not isinstance(research_result, dict) or research_result.get("status") != "completed":
         raise ServiceError(
             "Research task not found or not completed.",
-            user_message="Research task not found. Ensure the task has completed.",
+            user_message="Research task not found or incomplete. Wait until it completes.",
+        )
+
+    if research_result.get("task_id") != task_id:
+        raise ServiceError(
+            "Research task identity mismatch; import was not attempted.",
+            user_message=(
+                "The provider returned a different research task ID. "
+                "Reconcile task identity before importing sources."
+            ),
         )
 
     all_sources = research_result.get("sources", [])
@@ -550,13 +587,19 @@ def import_research(
             all_sources,
         )
         cited_sources = [
-            source for position, source in enumerate(all_sources) if position in cited_positions
+            source
+            for position, source in enumerate(all_sources)
+            if position in cited_positions and _is_importable_source(source)
         ]
-        sources_to_import = (
-            cited_sources
-            if cited_sources and any(_is_importable_source(source) for source in cited_sources)
-            else all_sources
-        )
+        if not cited_sources:
+            raise ValidationError(
+                "No verifiable cited sources available; nothing was imported.",
+                user_message=(
+                    "No importable cited sources were found. "
+                    "Omit cited_only to request importing all sources explicitly."
+                ),
+            )
+        sources_to_import = cited_sources
     elif source_indices is not None:
         sources_to_import = [
             all_sources[idx] for idx in source_indices if 0 <= idx < len(all_sources)
@@ -569,26 +612,111 @@ def import_research(
             "No valid source indices provided.",
             user_message="None of the specified indices matched available sources.",
         )
+    return sources_to_import
 
+
+def _dispatch_research_import(
+    client: NotebookLMClient,
+    notebook_id: str,
+    task_id: str,
+    sources: list[dict],
+    timeout: float,
+) -> ResearchImportResult:
+    """The sole provider write path; only call from an acquired durable claim."""
     try:
         result = client.import_research_sources(
             notebook_id=notebook_id,
-            task_id=research_result.get("task_id", task_id),
-            sources=sources_to_import,
+            task_id=task_id,
+            sources=sources,
             timeout=timeout,
         )
-    except Exception as e:
-        raise ServiceError(f"Failed to import sources: {e}") from e
+    except Exception:
+        # The caller's claim remains unconfirmed even if the mutation succeeded.
+        # Avoid propagating raw provider exception text into operational logs.
+        raise ServiceError("Research import provider outcome is unknown.") from None
 
-    if result:
-        return {
-            "notebook_id": notebook_id,
-            "imported_count": len(result),
-            "imported_sources": result,
-            "message": f"Imported {len(result)} sources.",
-        }
+    if not result:
+        raise ServiceError(
+            "Source import returned no confirmation.",
+            user_message="Source import outcome is unknown; reconcile sources before retry.",
+        )
+    return {
+        "notebook_id": notebook_id,
+        "imported_count": len(result),
+        "imported_sources": result,
+        "message": f"Imported {len(result)} sources.",
+    }
 
+
+def _import_research_after_claim(
+    client: NotebookLMClient,
+    notebook_id: str,
+    task_id: str,
+) -> ResearchImportResult:
+    """Internal automatic-import callback; outer poll already holds the claim."""
+    sources = _prepare_research_import(client, notebook_id, task_id, None, False)
+    return _dispatch_research_import(client, notebook_id, task_id, sources, 300.0)
+
+
+def import_research(
+    client: NotebookLMClient,
+    notebook_id: str,
+    task_id: str,
+    source_indices: list[int] | None = None,
+    timeout: float = 300.0,
+    cited_only: bool = False,
+) -> ResearchImportResult:
+    """Import a completed task once under a durable, conservative local claim.
+
+    Manual and automatic imports share a notebook/task claim in the same local
+    storage root. Profile labels are not authenticated account IDs; therefore
+    a profile switch cannot authorize a second import of the same task.
+    Repeated calls, different source subsets, unknown outcomes, unavailable
+    storage, and environment-only auth cannot blindly retry a provider write.
+    One installation cannot deduplicate independent remote installations.
+    """
+    # All read-only preconditions precede claim creation. A valid task may
+    # change between this read and the send; no fallback task is ever selected.
+    sources = _prepare_research_import(client, notebook_id, task_id, source_indices, cited_only)
+    first_result: list[ResearchImportResult] = []
+
+    def _send_claimed() -> None:
+        first_result.append(
+            _dispatch_research_import(client, notebook_id, task_id, sources, timeout)
+        )
+
+    imported, state, _error = import_once(client, notebook_id, task_id, _send_claimed)
+    if imported is True and first_result:
+        return first_result[0]
+    if state == "confirmed":
+        raise ConflictError(
+            "Research import was already confirmed; no new provider write attempted.",
+            user_message=(
+                "Research sources were previously imported for this task. "
+                "Check notebook sources; repeated imports are blocked."
+            ),
+            category="conflict",
+            retryable=False,
+            debug_code="import_already_confirmed",
+        )
+    if state == "unconfirmed":
+        raise ServiceError(
+            "Research import result is unconfirmed; automatic replay is blocked.",
+            user_message=(
+                "The research import outcome is unknown. Check existing notebook "
+                "sources and reconcile before attempting any other import."
+            ),
+            category="unknown_outcome",
+            retryable=False,
+            debug_code="import_unconfirmed",
+        )
     raise ServiceError(
-        "Source import returned no data",
-        user_message="Failed to import sources — no confirmation from API.",
+        "Durable research import claim unavailable; no provider write attempted.",
+        user_message=(
+            "The local durable import guard is unavailable. "
+            "No import was attempted; restore safe storage before retrying."
+        ),
+        category="guard_unavailable",
+        retryable=False,
+        debug_code="import_guard_unavailable",
     )

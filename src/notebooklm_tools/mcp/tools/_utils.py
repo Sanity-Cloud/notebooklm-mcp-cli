@@ -486,17 +486,18 @@ def unlogged_tool() -> Callable[[Callable[P, R]], Callable[P, R]]:
 
 
 def _safe_result_outcome(result: Any) -> str:
-    """Return a fixed diagnostic category, never a user-provided status string."""
-    if isinstance(result, dict):
-        if result.get("status") == "error" or "error" in result:
-            return "error"
-        if result.get("status") == "in_progress":
+    """Report a fixed outcome, never a caller-controlled status or payload."""
+    if type(result) is dict:
+        status = result.get("status")
+        if type(status) is str and status == "in_progress":
             return "in_progress"
+        if (type(status) is str and status == "error") or "error" in result:
+            return "error"
     return "completed"
 
 
 def logged_tool() -> Callable[[Callable[P, Any]], Callable[P, Any]]:
-    """Decorator that adds MCP request/response logging to a tool.
+    """Decorator that adds metadata-only MCP request/response logging to a tool.
 
     Decorated tools are added to the internal registry for later MCP server
     registration via ``register_all_tools()`` rather than being registered
@@ -517,18 +518,24 @@ def logged_tool() -> Callable[[Callable[P, Any]], Callable[P, Any]]:
                 tool_name = async_func.__name__
                 started = time.perf_counter()
                 mcp_logger.debug("MCP Request: %s", tool_name)
-
-                result: Any = await async_func(*args, **kwargs)
-                maybe_attach_mcp_notice(result)
-                maybe_attach_active_profile_note(result, tool_name)
+                try:
+                    result: Any = await async_func(*args, **kwargs)
+                    maybe_attach_mcp_notice(result)
+                    maybe_attach_active_profile_note(result, tool_name)
+                except Exception:
+                    mcp_logger.debug(
+                        "MCP Response: %s outcome=error duration_ms=%.1f",
+                        tool_name,
+                        max(0.0, (time.perf_counter() - started) * 1000),
+                    )
+                    raise
 
                 mcp_logger.debug(
                     "MCP Response: %s outcome=%s duration_ms=%.1f",
                     tool_name,
                     _safe_result_outcome(result),
-                    (time.perf_counter() - started) * 1000,
+                    max(0.0, (time.perf_counter() - started) * 1000),
                 )
-
                 return result
 
             wrapper = cast(Callable[P, R], async_wrapper)
@@ -541,18 +548,24 @@ def logged_tool() -> Callable[[Callable[P, Any]], Callable[P, Any]]:
                 tool_name = sync_func.__name__
                 started = time.perf_counter()
                 mcp_logger.debug("MCP Request: %s", tool_name)
-
-                result: R = sync_func(*args, **kwargs)
-                maybe_attach_mcp_notice(result)
-                maybe_attach_active_profile_note(result, tool_name)
+                try:
+                    result: R = sync_func(*args, **kwargs)
+                    maybe_attach_mcp_notice(result)
+                    maybe_attach_active_profile_note(result, tool_name)
+                except Exception:
+                    mcp_logger.debug(
+                        "MCP Response: %s outcome=error duration_ms=%.1f",
+                        tool_name,
+                        max(0.0, (time.perf_counter() - started) * 1000),
+                    )
+                    raise
 
                 mcp_logger.debug(
                     "MCP Response: %s outcome=%s duration_ms=%.1f",
                     tool_name,
                     _safe_result_outcome(result),
-                    (time.perf_counter() - started) * 1000,
+                    max(0.0, (time.perf_counter() - started) * 1000),
                 )
-
                 return result
 
             wrapper = sync_wrapper

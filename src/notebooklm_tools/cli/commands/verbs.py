@@ -780,9 +780,11 @@ def status_research_verb(
     notebook: str = typer.Argument(..., help="Notebook ID or alias"),
     task_id: str | None = typer.Option(None, "--task-id", "-t", help="Specific task ID to check"),
     compact: bool = typer.Option(True, "--compact/--full", help="Show compact or full details"),
-    poll_interval: int = typer.Option(30, "--poll-interval", help="Seconds between status checks"),
+    poll_interval: int = typer.Option(
+        30, "--poll-interval", min=1, help="Seconds between status checks"
+    ),
     max_wait: int = typer.Option(
-        300, "--max-wait", help="Maximum seconds to wait (0 for single check)"
+        300, "--max-wait", min=0, help="Maximum seconds to wait (0 for single check)"
     ),
     profile: str | None = typer.Option(None, "--profile", "-p", help="Profile to use"),
 ) -> None:
