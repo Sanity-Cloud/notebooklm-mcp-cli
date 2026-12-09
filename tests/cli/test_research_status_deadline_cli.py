@@ -6,9 +6,17 @@ from unittest.mock import MagicMock, patch
 import pytest
 from typer.testing import CliRunner
 
-from notebooklm_tools.cli.commands import research
+from notebooklm_tools.cli.commands import research, verbs
 
 
+@pytest.mark.parametrize(
+    "app,command",
+    [
+        (research.app, ["status", "book"]),
+        (verbs.status_app, ["research", "book"]),
+    ],
+    ids=["noun-first", "verb-first"],
+)
 @pytest.mark.parametrize(
     "arguments,expected",
     [
@@ -17,12 +25,12 @@ from notebooklm_tools.cli.commands import research
         (["--max-wait", "-1"], "--max-wait"),
     ],
 )
-def test_invalid_status_poll_options_rejected_before_client(arguments, expected):
+def test_invalid_status_poll_options_rejected_before_client(app, command, arguments, expected):
     with (
         patch.object(research, "get_alias_manager") as aliases,
         patch.object(research, "get_client") as client,
     ):
-        result = CliRunner().invoke(research.app, ["status", "book", *arguments], color=True)
+        result = CliRunner().invoke(app, [*command, *arguments], color=True)
     assert result.exit_code != 0
     message = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
     assert "Invalid value" in message
@@ -31,7 +39,15 @@ def test_invalid_status_poll_options_rejected_before_client(arguments, expected)
     client.assert_not_called()
 
 
-def test_wait_clamped_to_remaining_deadline():
+@pytest.mark.parametrize(
+    "app,command",
+    [
+        (research.app, ["status", "book"]),
+        (verbs.status_app, ["research", "book"]),
+    ],
+    ids=["noun-first", "verb-first"],
+)
+def test_wait_clamped_to_remaining_deadline(app, command):
     clock = {"elapsed": 0.0}
     sleeps = []
 
@@ -61,8 +77,8 @@ def test_wait_clamped_to_remaining_deadline():
         patch("time.sleep", side_effect=sleep),
     ):
         result = CliRunner().invoke(
-            research.app,
-            ["status", "book", "--poll-interval", "30", "--max-wait", "1"],
+            app,
+            [*command, "--poll-interval", "30", "--max-wait", "1"],
         )
 
     assert result.exit_code == 0, result.output
@@ -71,7 +87,15 @@ def test_wait_clamped_to_remaining_deadline():
     assert clock["elapsed"] <= 1.0
 
 
-def test_zero_max_wait_remains_a_single_check():
+@pytest.mark.parametrize(
+    "app,command",
+    [
+        (research.app, ["status", "book"]),
+        (verbs.status_app, ["research", "book"]),
+    ],
+    ids=["noun-first", "verb-first"],
+)
+def test_zero_max_wait_remains_a_single_check(app, command):
     aliases = MagicMock()
     aliases.resolve.return_value = "notebook-uuid"
     client = MagicMock()
@@ -84,7 +108,7 @@ def test_zero_max_wait_remains_a_single_check():
         patch.object(research.research_service, "poll_research", return_value=status) as poll,
         patch("time.sleep") as sleep,
     ):
-        result = CliRunner().invoke(research.app, ["status", "book", "--max-wait", "0"])
+        result = CliRunner().invoke(app, [*command, "--max-wait", "0"])
 
     assert result.exit_code == 0, result.output
     poll.assert_called_once()
