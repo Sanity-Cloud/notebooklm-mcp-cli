@@ -790,3 +790,31 @@ class TestImportResearch:
 
         call_kwargs = mock_client.import_research_sources.call_args.kwargs
         assert call_kwargs["timeout"] == 300.0
+
+
+@pytest.mark.parametrize("auto_import", [False, True])
+def test_missing_requested_task_cannot_expose_or_import_substitute(auto_import):
+    """A substituted provider task never becomes a status or import instruction."""
+    client = MagicMock()
+    client._profile_name = "synthetic-test-profile"
+    client._is_env_auth = False
+    client.poll_research.return_value = {
+        "status": "no_research",
+        "task_id": "task-A",
+        "error_code": "research_task_not_found",
+        "message": "Requested research task was not found",
+        "sources": [{"title": "WRONG TASK B", "id": "source-B"}],
+        "report": "Task B report",
+    }
+
+    result = poll_research(client, "nb-1", task_id="task-A", auto_import=auto_import)
+    assert result["status"] == "no_research"
+    assert result["task_id"] == "task-A"
+    assert result["sources"] == []
+    assert result["sources_found"] == 0
+    assert result["report"] == ""
+    assert "task-B" not in str(result)
+    assert result["import_state"] == ("guard_unavailable" if auto_import else "not_requested")
+    if auto_import:
+        assert result["import_error"] == "research_task_not_found"
+    client.import_research_sources.assert_not_called()

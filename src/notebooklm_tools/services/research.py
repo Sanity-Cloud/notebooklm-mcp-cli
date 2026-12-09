@@ -385,6 +385,28 @@ def poll_research(
             break
         time.sleep(min(poll_interval, remaining))
 
+    if result.get("error_code") == "research_task_not_found":
+        # A provider may mutate research IDs, but never present a different
+        # task's report as the requested task or offer its ID for import.
+        response: ResearchStatusResult = {
+            "status": "no_research",
+            "notebook_id": notebook_id,
+            "task_id": task_id,
+            "sources_found": 0,
+            "sources": [],
+            "report": "",
+            "message": "Requested research task ID was not found; no substitute was selected.",
+            "next_action": (
+                "Reconcile the original task ID and notebook sources before "
+                "any manual import; do not import a guessed provider task."
+            ),
+            "imported": None,
+            "import_state": "guard_unavailable" if auto_import else "not_requested",
+        }
+        if auto_import:
+            response["import_error"] = "research_task_not_found"
+        return response
+
     report = result.get("report", "")
     sources = annotate_cited_sources(result.get("sources", []), report)
 

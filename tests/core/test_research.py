@@ -122,8 +122,8 @@ class TestResearchMixinMethods:
         inventory.assert_not_called()
 
 
-class TestPollResearchMultiTaskFallback:
-    """Test Issue #106: poll_research should not return None for multi-task notebooks."""
+class TestPollResearchExplicitTaskIdentity:
+    """A caller's task ID may not be replaced with another research task."""
 
     def _build_task_data(self, task_id, query, status_code=2, mode=1):
         """Build a mock task_data list as returned by the API.
@@ -141,11 +141,10 @@ class TestPollResearchMultiTaskFallback:
     @patch.object(ResearchMixin, "_build_url", return_value="http://test")
     @patch.object(ResearchMixin, "_parse_response")
     @patch.object(ResearchMixin, "_extract_rpc_result")
-    def test_multi_task_mutated_id_returns_most_recent(
+    def test_multi_task_mutated_id_never_substitutes(
         self, mock_extract, mock_parse, mock_url, mock_body, mock_get_client
     ):
-        """When target_task_id doesn't match any task in a multi-task notebook,
-        poll_research should return the most recent task, not None."""
+        """When a provider mutates an ID, do not select an unrelated recent task."""
         mixin = ResearchMixin(cookies={"test": "cookie"}, csrf_token="test")
         mock_response = MagicMock()
         mock_response.raise_for_status = MagicMock()
@@ -159,20 +158,21 @@ class TestPollResearchMultiTaskFallback:
 
         result = mixin.poll_research("nb-1", target_task_id="original-deep-id")
 
-        # Should NOT return None — should fall back to the most recent task
         assert result is not None
-        assert result["task_id"] == "fast-task-id"
+        assert result["status"] == "no_research"
+        assert result["task_id"] == "original-deep-id"
+        assert result["error_code"] == "research_task_not_found"
+        assert result["sources"] == []
 
     @patch.object(ResearchMixin, "_get_client")
     @patch.object(ResearchMixin, "_build_request_body", return_value="body")
     @patch.object(ResearchMixin, "_build_url", return_value="http://test")
     @patch.object(ResearchMixin, "_parse_response")
     @patch.object(ResearchMixin, "_extract_rpc_result")
-    def test_multi_task_prefers_in_progress(
+    def test_multi_task_missing_id_does_not_select_in_progress(
         self, mock_extract, mock_parse, mock_url, mock_body, mock_get_client
     ):
-        """When multiple tasks exist and target_task_id doesn't match,
-        an in-progress task should be preferred over a completed one."""
+        """Even an in-progress task does not establish the requested task's identity."""
         mixin = ResearchMixin(cookies={"test": "cookie"}, csrf_token="test")
         mock_response = MagicMock()
         mock_response.raise_for_status = MagicMock()
@@ -187,5 +187,50 @@ class TestPollResearchMultiTaskFallback:
         result = mixin.poll_research("nb-1", target_task_id="original-deep-id")
 
         assert result is not None
-        assert result["task_id"] == "deep-task-id"
+        assert result["status"] == "no_research"
+        assert result["task_id"] == "original-deep-id"
+        assert result["error_code"] == "research_task_not_found"
+        assert result["sources"] == []
+
+    @patch.object(ResearchMixin, "_get_client")
+    @patch.object(ResearchMixin, "_build_request_body", return_value="body")
+    @patch.object(ResearchMixin, "_build_url", return_value="http://test")
+    @patch.object(ResearchMixin, "_parse_response")
+    @patch.object(ResearchMixin, "_extract_rpc_result")
+    def test_requested_task_is_selected_regardless_of_order(
+        self, mock_extract, mock_parse, mock_url, mock_body, mock_get_client
+    ):
+        mixin = ResearchMixin(cookies={"test": "cookie"}, csrf_token="test")
+        mock_get_client.return_value.post.return_value = MagicMock()
+        mock_extract.return_value = [
+            self._build_task_data("newer-B", "another query", status_code=2),
+            self._build_task_data("task-A", "requested query", status_code=1),
+        ]
+
+        result = mixin.poll_research("nb-1", target_task_id="task-A")
         assert result["status"] == "in_progress"
+        assert result["task_id"] == "task-A"
+        assert result["query"] == "requested query"
+
+    @patch.object(ResearchMixin, "_get_client")
+    @patch.object(ResearchMixin, "_build_request_body", return_value="body")
+    @patch.object(ResearchMixin, "_build_url", return_value="http://test")
+    @patch.object(ResearchMixin, "_parse_response")
+    @patch.object(ResearchMixin, "_extract_rpc_result")
+    def test_disappearing_task_cannot_be_replaced_on_next_poll(
+        self, mock_extract, mock_parse, mock_url, mock_body, mock_get_client
+    ):
+        mixin = ResearchMixin(cookies={"test": "cookie"}, csrf_token="test")
+        mock_get_client.return_value.post.return_value = MagicMock()
+        mock_extract.side_effect = [
+            [self._build_task_data("task-A", "requested", status_code=1)],
+            [self._build_task_data("task-B", "unrelated", status_code=2)],
+        ]
+
+        first = mixin.poll_research("nb-1", target_task_id="task-A")
+        second = mixin.poll_research("nb-1", target_task_id="task-A")
+        assert first["task_id"] == "task-A"
+        assert second["status"] == "no_research"
+        assert second["task_id"] == "task-A"
+        assert second["sources"] == []
+        assert second["error_code"] == "research_task_not_found"
