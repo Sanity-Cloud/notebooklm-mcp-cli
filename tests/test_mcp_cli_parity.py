@@ -1,6 +1,5 @@
 """Every CLI command maps to an MCP tool or is deliberately CLI-only."""
 
-import click
 import typer
 
 from notebooklm_tools.cli.main import app
@@ -41,7 +40,9 @@ MAPPING = {
     "config show": CLI_ONLY,
     "configure chat": "chat_configure",
     "content source": "source_get_content",
+    "comic create": STUDIO,
     "create audio": STUDIO,
+    "create comic": STUDIO,
     "create data-table": STUDIO,
     "create flashcards": STUDIO,
     "create infographic": STUDIO,
@@ -65,6 +66,7 @@ MAPPING = {
         f"download {t}": "download_artifact"
         for t in (
             "audio",
+            "comic",
             "data-table",
             "file",
             "flashcards",
@@ -150,6 +152,7 @@ MAPPING = {
     },
     "slides create": STUDIO,
     "slides revise": "studio_revise",
+    "comic revise": "studio_revise",
     "source add": "source_add",
     "source content": "source_get_content",
     "source delete": "source_delete",
@@ -182,7 +185,8 @@ def _cli_commands() -> set[str]:
     out: set[str] = set()
 
     def walk(cmd, path):
-        if isinstance(cmd, click.Group):
+        # Typer 0.29+ bundles its own click, so click.Group no longer matches.
+        if hasattr(cmd, "commands"):
             if path and cmd.invoke_without_command and cmd.callback:
                 out.add(" ".join(path))
             for name, sub in cmd.commands.items():

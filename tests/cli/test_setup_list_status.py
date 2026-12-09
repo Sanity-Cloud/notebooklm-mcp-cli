@@ -10,7 +10,9 @@ from notebooklm_tools.cli.commands import setup
 
 
 def test_setup_list_shows_desktop_only_codex_config(tmp_path, monkeypatch, capsys):
-    console = Console(record=True, width=180)
+    # Long isolated Windows test roots must not truncate the path assertion.
+    path_width = len(str(tmp_path / ".codex" / "config.toml")) + 72
+    console = Console(record=True, width=max(180, path_width))
     monkeypatch.setattr(setup, "console", console)
     config_dir = tmp_path / ".codex"
     config_dir.mkdir()

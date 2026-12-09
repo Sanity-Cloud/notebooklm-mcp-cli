@@ -134,8 +134,10 @@ nlm studio status research
 # Step 9: Get podcast URL from studio status output
 ```
 
-For automation, `nlm research start ... --auto-import` combines polling and
-importing, using a 15-minute wait and 30-second polling cadence.
+Automatic research import is currently blocked, because a durable account and
+original operation identity have not been verified. Poll status without
+`auto_import`, reconcile existing source IDs, and require a separately authorized
+manual import. Do not schedule unattended imports.
 
 ---
 
@@ -300,6 +302,9 @@ sleep 5
 # Step 5: Generate infographic for visual summary
 nlm infographic create pres --orientation landscape --detail standard --confirm
 
+# Optional: a comic (PDF; takes 2-15 minutes, so wait before downloading)
+nlm comic create pres --style watercolor --length medium --orientation portrait --confirm
+
 # Step 6: Check outputs
 nlm studio status pres
 ```
@@ -430,9 +435,10 @@ QUERY="latest AI news $(date +%Y-%m-%d)"
 # Ensure authenticated
 nlm login --check || nlm login
 
-# Research and import automatically. Use --json and a JSON parser when IDs or
-# fields must be captured; do not grep human-formatted output.
-nlm research start "$QUERY" --notebook-id $NOTEBOOK_ID --mode fast --auto-import
+# Research only. Automatic import is disabled pending verified account/task binding.
+nlm research start "$QUERY" --notebook-id $NOTEBOOK_ID --mode fast
+# Capture original task ID from structured output; inspect existing sources.
+# A human-authorized, provenance-checked research import is required afterward.
 
 # Generate brief audio summary
 nlm audio create $NOTEBOOK_ID --format brief --length short --confirm
@@ -651,6 +657,7 @@ allowed `settings`.
    - quiz: `difficulty` (easy/medium/hard), `question_amount` (fewer/standard/more)
    - flashcards: `difficulty`, `card_amount` (fewer/standard/more)
    - infographic: `orientation` (landscape/portrait/square), `detail_level` (concise/standard/detailed), `infographic_style` (e.g. professional/scientific/kawaii)
+   - comic: `comic_style` (default/watercolor/kawaii/fantasy), `comic_length` (one_page/medium/long), `orientation` (landscape/portrait)
    - slide deck: `slide_format` (detailed_deck/presenter_slides), `slide_length` (short/default)
    - audio: `audio_format` (deep_dive/brief/critique/debate)
    - video: `video_format` (explainer/cinematic/short); always set it — default `explainer`, `cinematic` only when the user asks (quota-limited)

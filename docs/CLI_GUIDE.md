@@ -160,7 +160,16 @@ nlm slides create <notebook> --confirm
 # Revise slides (creates new deck)
 nlm slides revise <artifact-id> --slide '1 Make the title larger' --confirm
 nlm slides revise <artifact-id> --slide '1 Fix title' --slide '3 Remove image' --confirm
+
+# Revise a comic (creates a new comic; page numbers start at 1)
+nlm comic revise <notebook-id> <comic-id> --page '2 Make it night time' --confirm
+nlm comic revise <notebook-id> <comic-id> --delete 4 --add '2 The seal waves' --confirm
+nlm comic revise <notebook-id> <comic-id> --order 3,1,2,4,5 --confirm
 nlm infographic create <notebook> --orientation landscape --style professional --confirm
+
+# Comics (PDF; takes 2-15 minutes to generate)
+nlm comic create <notebook> --style watercolor --length medium --orientation portrait --confirm
+nlm comic create <notebook> --style fantasy --length one_page --focus "Time travel heist" --confirm
 nlm data-table create <notebook> --description "Sales by region" --confirm
 ```
 
@@ -182,6 +191,7 @@ nlm download report <notebook> --id <artifact-id> --output report.md
 nlm download mind-map <notebook> --id <artifact-id> --output mindmap.json
 nlm download slide-deck <notebook> --id <artifact-id> --output slides.pdf
 nlm download infographic <notebook> --id <artifact-id> --output infographic.png
+nlm download comic <notebook> --id <artifact-id> --output comic.pdf
 nlm download data-table <notebook> --id <artifact-id> --output data.csv
 
 # Interactive formats (quiz/flashcards)
@@ -212,7 +222,7 @@ ffmpeg -i raw.m4a -acodec libmp3lame -q:a 2 podcast.mp3
 nlm research start "query" --notebook-id <id> --mode fast  # Quick search
 nlm research start "query" --notebook-id <id> --mode deep  # Extended research
 nlm research start "query" --notebook-id <id> --source drive  # Search Drive
-nlm research start "query" --notebook-id <id> --auto-import # Start, poll, and import in one step
+# Automatic import is temporarily blocked pending verified account/operation identity.
 nlm research status <notebook> --max-wait 300              # Poll until done
 nlm research import <notebook> <task-id>                   # Import sources
 nlm research import <notebook> <task-id> --timeout 600     # Custom timeout (default: 300s)

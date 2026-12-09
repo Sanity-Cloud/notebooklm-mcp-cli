@@ -1,7 +1,7 @@
 ---
 name: nlm-skill
-version: "0.16.8"
-description: 'Expert guide for the Gemini Notebook (formerly Google NotebookLM) CLI (`nlm`) and MCP server - interfaces for Gemini Notebook. Use this skill when users want to interact with Gemini Notebook programmatically, including: creating/managing notebooks, checking plan usage and quota windows, adding sources (URLs, YouTube, text, Google Drive), generating content (podcasts, reports, interactive reports, quizzes, flashcards, mind maps, slides, infographics, videos, data tables), conducting research, chatting with sources, or automating Gemini Notebook workflows. Triggers on mentions of "nlm", "notebooklm", "Gemini Notebook", "plan usage", "quota", "podcast generation", "audio overview", "interactive report", "lesson report", "refactor document", "critique draft", or any Gemini Notebook-related automation task.'
+version: "0.17.0"
+description: 'Expert guide for the Gemini Notebook (formerly Google NotebookLM) CLI (`nlm`) and MCP server - interfaces for Gemini Notebook. Use this skill when users want to interact with Gemini Notebook programmatically, including: creating/managing notebooks, checking plan usage and quota windows, adding sources (URLs, YouTube, text, Google Drive), generating content (podcasts, reports, interactive reports, quizzes, flashcards, mind maps, slides, infographics, comics, videos, data tables), conducting research, chatting with sources, or automating Gemini Notebook workflows. Triggers on mentions of "nlm", "notebooklm", "Gemini Notebook", "plan usage", "quota", "podcast generation", "audio overview", "comic", "interactive report", "lesson report", "refactor document", "critique draft", or any Gemini Notebook-related automation task.'
 ---
 
 # Gemini Notebook CLI & MCP Expert
@@ -98,7 +98,7 @@ User wants to...
 │   ├─► Podcast/Audio → nlm audio create <nb-id> --confirm
 │   ├─► Written summary → nlm report create <nb-id> --confirm
 │   ├─► Study materials → nlm quiz/flashcards create <nb-id> --confirm
-│   ├─► Visual content → nlm mindmap/slides/infographic create <nb-id> --confirm
+│   ├─► Visual content → nlm mindmap/slides/infographic/comic create <nb-id> --confirm
 │   ├─► Video → nlm video create <nb-id> --confirm
 │   └─► Extract data → nlm data-table create <nb-id> "description" --confirm
 │
@@ -402,9 +402,10 @@ Use `research_start` with:
 - `source`: `web` or `drive`
 - `mode`: `fast` (~30s) or `deep` (~5min, web only)
 
-Preferred workflow: `research_start` → `research_status(auto_import=True)`.
-For manual source selection, poll without auto-import and then call
-`research_import`. `research_start` accepts either `notebook_id` or `title`
+Preferred workflow: `research_start` → `research_status` without auto-import.
+Automatic imports are blocked pending verified account and original task identity.
+Reconcile source IDs and the initiating account before a separate, explicitly
+requested `research_import` call. `research_start` accepts either `notebook_id` or `title`
 to create a destination notebook. MCP status defaults to a 900-second wait
 with 30-second polling.
 
@@ -416,7 +417,7 @@ nlm research start "query" --notebook-id <id>              # Fast web (~30s)
 nlm research start "query" --title "New Research"           # Create destination notebook
 nlm research start "query" --notebook-id <id> --mode deep  # Deep web (~5min)
 nlm research start "query" --notebook-id <id> --source drive  # Drive search
-nlm research start "query" --notebook-id <id> --mode deep --auto-import
+# --auto-import is unavailable until durable account/task provenance is implemented
 
 # Check progress
 nlm research status <nb-id>                   # Poll until done
@@ -449,6 +450,7 @@ Use `studio_create` with `artifact_type` and type-specific options. All require 
 | `mind_map`    | `title`                                                                                                                                                                                                               |
 | `slide_deck`  | `slide_format`: detailed_deck/presenter_slides, `slide_length`: short/default                                                                                                                                         |
 | `infographic` | `orientation`: landscape/portrait/square, `detail_level`: concise/standard/detailed, `infographic_style`: auto_select/sketch_note/professional/bento_grid/editorial/instructional/bricks/clay/anime/kawaii/scientific |
+| `comic`       | `comic_style`: default/watercolor/kawaii/fantasy, `comic_length`: one_page/medium/long, `orientation`: landscape/portrait (square is rejected). PDF output, 2-15 minutes to generate; rolled out per Google account |
 | `data_table`  | `description` (REQUIRED)                                                                                                                                                                                              |
 
 **Common options**: `source_ids`, `language` (BCP-47 code, including regional
@@ -474,7 +476,48 @@ Latin-American Spanish. `NOTEBOOKLM_HL` can set the same regional locale as
 the default. Treat this as observed upstream behavior, not a guaranteed API
 contract.
 
-**Revise Slides:** Use `studio_revise` to revise individual slides in an existing slide deck.
+**Comics (what to choose and how to run one):**
+
+| Option | MCP parameter | CLI flag | Values (default first) |
+| ------ | ------------- | -------- | ---------------------- |
+| Visual style | `comic_style` | `--style` | `default`, `watercolor`, `kawaii`, `fantasy` |
+| Length | `comic_length` | `--length` | `medium`, `one_page`, `long` |
+| Page shape | `orientation` | `--orientation` / `-o` | `landscape`, `portrait` |
+| Language | `language` | `--language` | BCP-47 code; `NOTEBOOKLM_HL` or `en` |
+| Story direction | `focus_prompt` | `--focus` (no `-f`) | optional text, max 5000 characters |
+| Sources | `source_ids` | `--source-ids` / `-s` | all notebook sources if omitted |
+
+1. Ask the user for style, length and orientation if they did not say, then call
+   `studio_create(notebook_id, artifact_type="comic", confirm=True, ...)`.
+2. Generation takes several minutes. Poll `studio_status` about once a minute until
+   the comic goes `queued` → `completed` (or `failed`). Detailed status includes
+   `comic_url` and `comic_page_count`.
+3. Download the PDF with `download_artifact(artifact_type="comic",
+   output_path="comic.pdf", artifact_id=..., wait=True, wait_timeout=1200)` or
+   `nlm download comic <nb-id> --id <comic-id>`. Files are large (tens of MB).
+
+For prompt advice, read "Writing the comic prompt" in
+references/studio-prompting-guide.md.
+
+**Revising a comic:** `studio_revise(notebook_id, artifact_id, ..., confirm=True)`
+changes individual pages and creates a NEW comic; the original is unchanged. All
+page numbers start at 1 and refer to the current comic (`comic_page_count` in
+`studio_status`). Combine any of these in one call, which is cheaper than several:
+
+- `slide_instructions=[{"slide": 2, "instruction": "Make it night time"}]` changes a page
+- `add_pages=[{"after": 2, "instruction": "The seal waves goodbye"}]` (`after: 0` = new first page)
+- `delete_pages=[4]`
+- `page_order=[3, 1, 2]` lists every kept page in its new order
+
+CLI: `nlm comic revise <nb-id> <comic-id> --page '2 Make it night time' --add '2 ...' --delete 4 --order 3,1,2 --confirm`.
+Only a completed comic can be revised.
+
+Limits: PDF only; not available through `batch` or `pipeline`; the title is generated by the service (rename it
+afterwards if needed). Comic is rolled out per Google account: if creation is
+rejected, tell the user this account may not have Comic yet and do not retry in a
+loop. Do not start a second comic just because the first is still generating.
+
+**Revise Slides:** Use `studio_revise` to revise individual slides in an existing slide deck (for comics, see above).
 
 - Requires `artifact_id` (from `studio_status`) and `slide_instructions`
 - Creates a NEW artifact — the original is not modified
@@ -546,6 +589,14 @@ nlm infographic create <id> --orientation portrait --detail detailed --style pro
 # Detail: concise, standard, detailed
 # Styles: auto_select, sketch_note, professional, bento_grid, editorial, instructional, bricks, clay, anime, kawaii, scientific
 
+# Comic (PDF; 2-15 minutes to generate)
+nlm comic create <id> --confirm
+nlm comic create <id> --style watercolor --length long --orientation portrait --focus "..." --confirm
+nlm comic revise <id> <comic-id> --page '2 Make it night time' --confirm   # also --add, --delete, --order
+# Styles: default, watercolor, kawaii, fantasy
+# Lengths: one_page, medium, long
+# Orientations: landscape, portrait (square is not supported)
+
 # Video
 nlm video create <id> --confirm
 nlm video create <id> --format brief --style whiteboard --confirm
@@ -576,7 +627,7 @@ nlm data-table create <id> "Extract all dates and events" --confirm
 
 | Artifact                                                | Prompt field    | CLI flag                  |
 | ------------------------------------------------------- | --------------- | ------------------------- |
-| audio, video, infographic, slide_deck, quiz, flashcards | `focus_prompt`  | `--focus`                 |
+| audio, video, infographic, comic, slide_deck, quiz, flashcards | `focus_prompt`  | `--focus`                 |
 | report (Create Your Own)                                | `custom_prompt` | `--prompt`                |
 | data_table                                              | `description`   | positional arg (required) |
 
@@ -592,6 +643,7 @@ nlm data-table create <id> "Extract all dates and events" --confirm
 | Shareable slides         | slide_deck: `detailed_deck`                         |
 | Live presentation        | slide_deck: `presenter_slides`                      |
 | LinkedIn visual          | infographic: `square`, `concise`, `bento_grid`      |
+| Comic / story page       | comic: `watercolor` or `kawaii`, `medium`, `portrait` |
 | Custom report            | report: `Create Your Own` + `custom_prompt`         |
 | Structured extraction    | data_table: explicit column schema in `description` |
 
@@ -656,6 +708,7 @@ nlm download report <nb-id> --output report.md
 nlm download file <nb-id> --id <artifact-id> --output export.bin  # Generic type-10 file export
 nlm download slide-deck <nb-id> --output slides.pdf           # PDF (default)
 nlm download slide-deck <nb-id> --output slides.pptx --format pptx  # PPTX
+nlm download comic <nb-id> --output comic.pdf                    # Comic PDF (wait until generated)
 nlm download quiz <nb-id> --output quiz.html --format html    # Also: json, markdown
 nlm download all <nb-id> -d ./exports                          # Every completed artifact
 nlm download all --all-notebooks -d ./exports --skip-existing  # Sweep every notebook
@@ -1071,7 +1124,7 @@ nlm notebook create "AI Research 2026"   # Capture ID
 nlm alias set ai <notebook-id>
 nlm research start "agentic AI trends" --notebook-id ai --mode deep
 nlm research status ai --max-wait 900    # Deep research can take up to 15 min
-nlm research import ai <task-id>         # Or use research start --auto-import
+nlm research import ai <task-id>         # Explicit, provenance-checked import
 nlm audio create ai --format deep_dive --confirm
 nlm studio status ai                     # Check generation progress
 ```

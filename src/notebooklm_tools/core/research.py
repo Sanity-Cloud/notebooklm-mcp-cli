@@ -5,11 +5,8 @@ This module provides the ResearchMixin class which handles all research
 operations (web search, Drive search, and source discovery).
 """
 
-import time
-
 from . import constants
 from .base import BaseClient
-from .errors import RPCError
 
 
 class ResearchMixin(BaseClient):
@@ -190,29 +187,23 @@ class ResearchMixin(BaseClient):
         if not research_tasks:
             return {"status": "no_research", "message": "No active research found"}
 
-        # If target_task_id provided, find the specific task
+        # Explicit task IDs are provenance boundaries, never selection hints.
+        # Deep research can mutate a provider ID, but guessing the newest,
+        # sole, in-progress, or query-matched task risks returning another user's
+        # or another request's research. Require external reconciliation instead.
         if target_task_id:
             for task in research_tasks:
                 if task["task_id"] == target_task_id:
                     return task
-            # Fallback to query matching (PR #15 - @saitrogen)
-            # Deep research may mutate task_id internally
-            if target_query:
-                for task in research_tasks:
-                    if task.get("query", "").lower() == target_query.lower():
-                        return task
-            # Fallback: deep research mutates task_id internally, so the
-            # ID returned by start_research() won't match the polled ID.
-            # If there's exactly one task, it's safe to return it. (Issue #69)
-            if len(research_tasks) == 1:
-                return research_tasks[0]
-            # Multi-task notebooks: deep research may mutate task_id internally,
-            # so ID returned by start_research() won't match the polled ID.
-            # Best-effort: prefer any in-progress task, then most recent. (Issue #106)
-            for task in research_tasks:
-                if task.get("status") == "in_progress":
-                    return task
-            return research_tasks[0]
+            return {
+                "status": "no_research",
+                "task_id": target_task_id,
+                "error_code": "research_task_not_found",
+                "message": "Requested research task was not found; no other task was selected.",
+                "sources": [],
+                "source_count": 0,
+                "report": "",
+            }
 
         # If only target_query provided (no task_id), match by query
         if target_query:
@@ -367,40 +358,18 @@ class ResearchMixin(BaseClient):
 
         params = [None, [1], task_id, notebook_id, source_array]
 
-        # Snapshot existing source IDs before the import so we can detect
-        # newly-landed sources during reconciliation if the RPC returns an
-        # accepted-pending error (code 3 or 9).
-        try:
-            pre_sources = self.get_notebook_sources_with_types(notebook_id)
-            pre_ids: set[str] = {s["id"] for s in pre_sources if s.get("id")}
-        except Exception:
-            pre_ids = set()
-
-        try:
-            result = self._call_rpc(
-                self.RPC_IMPORT_RESEARCH, params, f"/notebook/{notebook_id}", timeout=timeout
-            )
-        except RPCError as e:
-            if e.error_code not in (3, 9):
-                raise
-            # Accepted-pending: check whether any new sources appeared.
-            result = None
-            for _attempt in range(3):
-                time.sleep(1.5)
-                try:
-                    post_sources = self.get_notebook_sources_with_types(notebook_id)
-                    new_sources = [
-                        s for s in post_sources if s.get("id") and s["id"] not in pre_ids
-                    ]
-                    if new_sources:
-                        return [
-                            {"id": s["id"], "title": s.get("title", "Untitled")}
-                            for s in new_sources
-                        ]
-                except Exception:
-                    pass
-            # Nothing landed after polling — surface the original error.
-            raise
+        # Import is non-idempotent. A code 3/9 response remains uncertain.
+        # Sources added by another operation cannot confirm this mutation.
+        # Disable ambiguous automatic retries and surface any provider error.
+        result = self._call_rpc(
+            self.RPC_IMPORT_RESEARCH,
+            params,
+            f"/notebook/{notebook_id}",
+            timeout=timeout,
+            _retry=True,
+            _deep_retry=True,
+            retry_server_errors=False,
+        )
 
         imported_sources = []
         if result and isinstance(result, list):

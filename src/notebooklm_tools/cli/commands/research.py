@@ -54,7 +54,7 @@ def start_research(
         False,
         "--auto-import",
         "--wait-and-import",
-        help="Wait for completion and automatically import sources",
+        help="Unavailable until account and original research-task identity are verifiable",
     ),
     profile: str | None = typer.Option(None, "--profile", "-p", help="Profile to use"),
 ) -> None:
@@ -66,6 +66,18 @@ def start_research(
     and 'nlm research import' to add discovered sources to your notebook.
     """
     try:
+        if auto_import:
+            # A research start is a provider mutation. Reject this unsafe mode
+            # *before* starting a task that could never be auto-imported.
+            console.print(
+                "[red]Automatic import is disabled until authenticated account "
+                "and original research-operation identity can be verified.[/red]"
+            )
+            console.print(
+                "Start research without --auto-import, reconcile notebook sources, "
+                "then use an explicitly verified manual research import."
+            )
+            raise typer.Exit(1)
         if not notebook_id and not title:
             console.print("[red]Error:[/red] Either --notebook-id or --title is required")
             raise typer.Exit(1)
@@ -148,28 +160,25 @@ def start_research(
                         task_id=result["task_id"],
                         poll_interval=30,
                         max_wait=900,
+                        auto_import=True,
                     )
 
             _display_research_status(poll_res, compact=True)
 
             if poll_res["status"] == "completed":
-                console.print("\n[dim]Importing discovered sources...[/dim]")
-                with get_client(profile) as import_client:
-                    import_res = research_service.import_research(
-                        import_client, notebook_id, poll_res["task_id"]
+                if poll_res.get("import_state") == "confirmed":
+                    console.print("[green]Automatic source import confirmed.[/green]")
+                else:
+                    console.print(
+                        "[yellow]Automatic import unconfirmed or blocked. "
+                        "Reconcile existing sources before any manual retry.[/yellow]"
                     )
-                console.print(f"[green]✓[/green] {import_res['message']}")
-                for src in import_res.get("imported_sources", []):
-                    title = (
-                        src.get("title", "Unknown")
-                        if isinstance(src, dict)
-                        else getattr(src, "title", "Unknown")
-                    )
-                    console.print(f"  • {title}")
+                    raise typer.Exit(1)
             else:
                 console.print(
                     "[yellow]Warning:[/yellow] Could not auto-import. Research may have timed out or failed."
                 )
+                raise typer.Exit(1)
         else:
             estimate = "~30 seconds" if mode == "fast" else "~5 minutes"
             console.print(f"\n[dim]Estimated time: {estimate}[/dim]")
@@ -267,8 +276,15 @@ def _display_research_status(result: dict, compact: bool) -> None:
     console.print("\n[bold]Research Status:[/bold]")
 
     if status == "no_research":
-        console.print("  Status: [dim]no research found[/dim]")
-        console.print("\n[dim]Start a research task with 'nlm research start'.[/dim]")
+        if result.get("import_error") == "research_task_not_found":
+            console.print("  Status: [yellow]requested task ID not found[/yellow]")
+            console.print(
+                "\n[dim]Reconcile the original task and notebook sources; "
+                "do not import a substituted task.[/dim]"
+            )
+        else:
+            console.print("  Status: [dim]no research found[/dim]")
+            console.print("\n[dim]Start a research task with 'nlm research start'.[/dim]")
         return
 
     if status_style:
@@ -299,18 +315,31 @@ def _display_research_status(result: dict, compact: bool) -> None:
                 console.print(f"      [dim]{url}[/dim]")
 
     if status == "completed":
-        nb_id = result.get("notebook_id", "")
-        console.print(
-            f"\n[dim]Run 'nlm research import {nb_id} <task-id>' to import sources.[/dim]"
-        )
+        import_state = result.get("import_state")
+        if import_state == "confirmed":
+            console.print("\n[green]Automatic source import already confirmed.[/green]")
+        elif import_state in {
+            "unconfirmed",
+            "guard_unavailable",
+            "blocked_identity",
+            "identity_unresolved",
+            "task_not_found",
+        }:
+            console.print(
+                "\n[yellow]Automatic import unconfirmed or blocked. "
+                "Reconcile existing notebook sources before any manual retry.[/yellow]"
+            )
+        else:
+            nb_id = result.get("notebook_id", "")
+            console.print(
+                f"\n[dim]Run 'nlm research import {nb_id} <task-id>' to import sources.[/dim]"
+            )
 
 
 @app.command("import")
 def import_research(
     notebook_id: str = typer.Argument(..., help="Notebook ID"),
-    task_id: str | None = typer.Argument(
-        None, help="Research task ID (auto-detects if not provided)"
-    ),
+    task_id: str = typer.Argument(..., help="Exact research task ID (required for import)"),
     indices: str | None = typer.Option(
         None,
         "--indices",
@@ -333,8 +362,8 @@ def import_research(
     """
     Import discovered sources from a completed research task.
 
-    If TASK_ID is not provided, automatically imports from the first
-    available completed or in-progress research task.
+    TASK_ID is required. Never infer a mutation target from the first,
+    newest or in-progress provider research task.
     """
     try:
         source_indices = None
@@ -343,31 +372,13 @@ def import_research(
 
         notebook_id = get_alias_manager().resolve(notebook_id)
 
+        # Research task IDs are opaque provider identifiers, not local aliases.
+        # Never silently retarget a mutation through mutable alias state.
+        if not task_id.strip() or task_id != task_id.strip():
+            console.print("[red]Error:[/red] Exact unmodified research task ID is required.")
+            raise typer.Exit(1)
+
         with get_client(profile) as client:
-            # Auto-detect task ID if not provided (CLI-only UX convenience)
-            if not task_id:
-                research = client.poll_research(notebook_id)
-                if not research or research.get("status") == "no_research":
-                    console.print("[red]Error:[/red] No research tasks found for this notebook.")
-                    console.print(
-                        "[dim]Start a research task first with 'nlm research start'.[/dim]"
-                    )
-                    raise typer.Exit(1)
-
-                task_id = research.get("task_id")
-                if not task_id:
-                    tasks = research.get("tasks", [])
-                    if tasks:
-                        task_id = tasks[0].get("task_id")
-
-                if not task_id:
-                    console.print("[red]Error:[/red] Could not determine task ID.")
-                    raise typer.Exit(1)
-
-                console.print(f"[dim]Using task: {task_id}[/dim]")
-            else:
-                task_id = get_alias_manager().resolve(task_id)
-
             result = research_service.import_research(
                 client,
                 notebook_id,

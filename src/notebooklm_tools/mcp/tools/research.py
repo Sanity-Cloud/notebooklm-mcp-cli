@@ -71,10 +71,12 @@ def research_status(
         compact: If True (default), truncate report and limit sources shown to save tokens.
                 Use compact=False to get full details.
         task_id: Optional Task ID to poll for a specific research task.
-        query: Optional query text for fallback matching when task_id changes (deep research).
-            Contributed by @saitrogen (PR #15).
-        auto_import: If True, automatically import sources when research completes.
-                    If False (default), returns next_action hint to call research_import manually.
+        query: Optional query filter only when task_id is omitted; explicit task IDs
+            never select a substitute by query or recency.
+        auto_import: Automatic import is blocked pending a verified authenticated
+            principal and durable original research operation identity. This flag
+            returns a typed blocked/identity-unresolved result without importing.
+            If False (default), returns an explicit manual-import guidance hint.
     """
     try:
         client = get_client()
