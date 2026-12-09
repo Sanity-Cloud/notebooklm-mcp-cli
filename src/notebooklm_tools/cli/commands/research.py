@@ -376,6 +376,12 @@ def import_research(
         if indices:
             source_indices = [int(i.strip()) for i in indices.split(",")]
 
+        # Task IDs are opaque provider identifiers, not notebook aliases.
+        # Reject modified explicit IDs before opening a client or resolving a notebook.
+        if task_id is not None and (not task_id.strip() or task_id != task_id.strip()):
+            console.print("[red]Error:[/red] Exact, unmodified research task ID is required.")
+            raise typer.Exit(1)
+
         notebook_id = get_alias_manager().resolve(notebook_id)
 
         # Research task IDs are opaque provider identifiers, not local aliases.

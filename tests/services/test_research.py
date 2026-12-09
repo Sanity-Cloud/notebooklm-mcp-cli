@@ -600,6 +600,7 @@ class TestImportResearch:
     def test_import_all_sources(self, mock_client):
         mock_client.poll_research.return_value = {
             "status": "completed",
+            "task_id": "task-1",
             "sources": [{"title": "A"}, {"title": "B"}, {"title": "C"}],
         }
         mock_client.import_research_sources.return_value = [
@@ -616,24 +617,23 @@ class TestImportResearch:
         call_args = mock_client.import_research_sources.call_args
         assert call_args.kwargs["task_id"] == "task-1"
 
-    def test_import_resolves_mutated_task_id(self, mock_client):
-        """Verify that deep research task_id mutations are handled."""
+    def test_import_rejects_mutated_task_id(self, mock_client):
+        """Deep-research provider ID mutations must not authorize another write."""
         mock_client.poll_research.return_value = {
             "status": "completed",
             "task_id": "mutated-task-999",
             "sources": [{"title": "A"}],
         }
-        mock_client.import_research_sources.return_value = [{"title": "A"}]
 
-        import_research(mock_client, "nb-1", "task-1")
+        with pytest.raises(ServiceError, match="identity mismatch"):
+            import_research(mock_client, "nb-1", "task-1")
 
-        call_args = mock_client.import_research_sources.call_args
-        # Should pass the mutated task ID from poll_research, not the request task_id
-        assert call_args.kwargs["task_id"] == "mutated-task-999"
+        mock_client.import_research_sources.assert_not_called()
 
     def test_import_selected_indices(self, mock_client):
         mock_client.poll_research.return_value = {
             "status": "completed",
+            "task_id": "task-1",
             "sources": [{"title": "A"}, {"title": "B"}, {"title": "C"}],
         }
         mock_client.import_research_sources.return_value = [{"title": "B"}]
@@ -652,6 +652,7 @@ class TestImportResearch:
         ]
         mock_client.poll_research.return_value = {
             "status": "completed",
+            "task_id": "task-1",
             "sources": sources,
             "report": (
                 "NotebookLM cites bibliography item one [1].\n\n"
@@ -672,6 +673,7 @@ class TestImportResearch:
         ]
         mock_client.poll_research.return_value = {
             "status": "completed",
+            "task_id": "task-1",
             "sources": sources,
             "report": (
                 "The report cites the second source [1].\n\n"
@@ -698,6 +700,7 @@ class TestImportResearch:
         ]
         mock_client.poll_research.return_value = {
             "status": "completed",
+            "task_id": "task-1",
             "sources": sources,
             "report": "The report has no citation markers or bibliography.",
         }
@@ -737,13 +740,18 @@ class TestImportResearch:
             import_research(mock_client, "nb-1", "task-missing")
 
     def test_no_sources_raises_service_error(self, mock_client):
-        mock_client.poll_research.return_value = {"status": "completed", "sources": []}
+        mock_client.poll_research.return_value = {
+            "status": "completed",
+            "task_id": "task-1",
+            "sources": [],
+        }
         with pytest.raises(ServiceError, match="No sources"):
             import_research(mock_client, "nb-1", "task-1")
 
     def test_invalid_indices_raises_validation_error(self, mock_client):
         mock_client.poll_research.return_value = {
             "status": "completed",
+            "task_id": "task-1",
             "sources": [{"title": "A"}],
         }
         with pytest.raises(ValidationError, match="indices"):
@@ -752,25 +760,32 @@ class TestImportResearch:
     def test_import_api_error_raises_service_error(self, mock_client):
         mock_client.poll_research.return_value = {
             "status": "completed",
+            "task_id": "task-1",
             "sources": [{"title": "A"}],
         }
         mock_client.import_research_sources.side_effect = RuntimeError("fail")
-        with pytest.raises(ServiceError, match="Failed to import"):
+        with pytest.raises(ServiceError, match="unconfirmed") as error:
             import_research(mock_client, "nb-1", "task-1")
+        assert error.value.debug_code == "import_unconfirmed"
+        assert error.value.retryable is False
 
     def test_falsy_import_result_raises_service_error(self, mock_client):
         mock_client.poll_research.return_value = {
             "status": "completed",
+            "task_id": "task-1",
             "sources": [{"title": "A"}],
         }
         mock_client.import_research_sources.return_value = None
-        with pytest.raises(ServiceError, match="no data"):
+        with pytest.raises(ServiceError, match="unconfirmed") as error:
             import_research(mock_client, "nb-1", "task-1")
+        assert error.value.debug_code == "import_unconfirmed"
+        assert error.value.retryable is False
 
     def test_import_passes_custom_timeout(self, mock_client):
         """Verify that a custom timeout is forwarded to the client."""
         mock_client.poll_research.return_value = {
             "status": "completed",
+            "task_id": "task-1",
             "sources": [{"title": "A"}],
         }
         mock_client.import_research_sources.return_value = [{"title": "A"}]
@@ -784,6 +799,7 @@ class TestImportResearch:
         """Verify that the default 300s timeout is used when none specified."""
         mock_client.poll_research.return_value = {
             "status": "completed",
+            "task_id": "task-1",
             "sources": [{"title": "A"}],
         }
         mock_client.import_research_sources.return_value = [{"title": "A"}]
