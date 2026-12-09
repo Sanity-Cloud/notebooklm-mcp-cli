@@ -121,7 +121,7 @@ def test_manual_import_with_explicit_id_preserves_selected_task(command):
             return_value={"message": "Synthetic import accepted", "imported_sources": []},
         ) as importer,
     ):
-        result = CliRunner().invoke(research_cli.app, ["import", "synthetic-nb", "chosen-task-A"])
+        result = CliRunner().invoke(command, ["import", "synthetic-nb", "chosen-task-A"])
     assert result.exit_code == 0, result.output
     importer.assert_called_once()
     args = importer.call_args.args
