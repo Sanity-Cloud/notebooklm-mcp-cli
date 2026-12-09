@@ -54,7 +54,7 @@ def start_research(
         False,
         "--auto-import",
         "--wait-and-import",
-        help="Wait for completion and automatically import sources",
+        help="Unavailable until account and original research-task identity are verifiable",
     ),
     profile: str | None = typer.Option(None, "--profile", "-p", help="Profile to use"),
 ) -> None:
@@ -66,6 +66,18 @@ def start_research(
     and 'nlm research import' to add discovered sources to your notebook.
     """
     try:
+        if auto_import:
+            # A research start is a provider mutation. Reject this unsafe mode
+            # *before* starting a task that could never be auto-imported.
+            console.print(
+                "[red]Automatic import is disabled until authenticated account "
+                "and original research-operation identity can be verified.[/red]"
+            )
+            console.print(
+                "Start research without --auto-import, reconcile notebook sources, "
+                "then use an explicitly verified manual research import."
+            )
+            raise typer.Exit(1)
         if not notebook_id and not title:
             console.print("[red]Error:[/red] Either --notebook-id or --title is required")
             raise typer.Exit(1)
@@ -264,8 +276,15 @@ def _display_research_status(result: dict, compact: bool) -> None:
     console.print("\n[bold]Research Status:[/bold]")
 
     if status == "no_research":
-        console.print("  Status: [dim]no research found[/dim]")
-        console.print("\n[dim]Start a research task with 'nlm research start'.[/dim]")
+        if result.get("import_error") == "research_task_not_found":
+            console.print("  Status: [yellow]requested task ID not found[/yellow]")
+            console.print(
+                "\n[dim]Reconcile the original task and notebook sources; "
+                "do not import a substituted task.[/dim]"
+            )
+        else:
+            console.print("  Status: [dim]no research found[/dim]")
+            console.print("\n[dim]Start a research task with 'nlm research start'.[/dim]")
         return
 
     if status_style:
@@ -299,7 +318,13 @@ def _display_research_status(result: dict, compact: bool) -> None:
         import_state = result.get("import_state")
         if import_state == "confirmed":
             console.print("\n[green]Automatic source import already confirmed.[/green]")
-        elif import_state in {"unconfirmed", "guard_unavailable"}:
+        elif import_state in {
+            "unconfirmed",
+            "guard_unavailable",
+            "blocked_identity",
+            "identity_unresolved",
+            "task_not_found",
+        }:
             console.print(
                 "\n[yellow]Automatic import unconfirmed or blocked. "
                 "Reconcile existing notebook sources before any manual retry.[/yellow]"

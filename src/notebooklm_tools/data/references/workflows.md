@@ -134,8 +134,10 @@ nlm studio status research
 # Step 9: Get podcast URL from studio status output
 ```
 
-For automation, `nlm research start ... --auto-import` combines polling and
-importing, using a 15-minute wait and 30-second polling cadence.
+Automatic research import is currently blocked, because a durable account and
+original operation identity have not been verified. Poll status without
+`auto_import`, reconcile existing source IDs, and require a separately authorized
+manual import. Do not schedule unattended imports.
 
 ---
 
@@ -433,9 +435,10 @@ QUERY="latest AI news $(date +%Y-%m-%d)"
 # Ensure authenticated
 nlm login --check || nlm login
 
-# Research and import automatically. Use --json and a JSON parser when IDs or
-# fields must be captured; do not grep human-formatted output.
-nlm research start "$QUERY" --notebook-id $NOTEBOOK_ID --mode fast --auto-import
+# Research only. Automatic import is disabled pending verified account/task binding.
+nlm research start "$QUERY" --notebook-id $NOTEBOOK_ID --mode fast
+# Capture original task ID from structured output; inspect existing sources.
+# A human-authorized, provenance-checked research import is required afterward.
 
 # Generate brief audio summary
 nlm audio create $NOTEBOOK_ID --format brief --length short --confirm

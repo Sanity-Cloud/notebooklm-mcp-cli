@@ -477,8 +477,9 @@ Error: Research already in progress
 - Videos: 3-7 minutes
 - Deep research: 4-5 minutes
 
-Deep research can take longer. MCP `research_status` and CLI auto-import wait
-up to 15 minutes by default.
+Deep research can take longer. MCP `research_status` can poll for up to
+15 minutes by default. CLI `--auto-import` is disabled until verified account
+and original research-operation identity are implemented.
 
 **Solution:** Keep polling:
 

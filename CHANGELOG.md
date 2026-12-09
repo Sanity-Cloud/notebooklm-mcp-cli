@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### SanityCloud fork security hold
+
+- Explicit research task IDs no longer fall back to a different query, most recent
+  task, or in-progress task when the original provider task disappears.
+- **Automatic source import is temporarily disabled** in the MCP research status
+  service and both CLI `--auto-import` routes. A mutable profile label and
+  provider-mutated task ID are not sufficient for an at-most-once import claim.
+  No automatic import RPC runs until a verified authenticated principal and
+  immutable research-start operation identity have been implemented and tested.
+- Research progress and explicitly requested manual import remain available.
+  Before manual import, reconcile the original task/account and existing
+  notebook sources, and never blindly replay an uncertain provider write.
+- Missing and mismatched task IDs expose distinct `task_not_found` and
+  `identity_unresolved` states; account/operation failures report
+  `blocked_identity` instead of a misleading successful import.
+
 ## [0.17.0] - 2026-12-08
 
 ### Added

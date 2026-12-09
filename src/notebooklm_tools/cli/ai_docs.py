@@ -333,7 +333,7 @@ nlm research start "query" --title "New Research"                # Create destin
 nlm research start "query" --notebook-id <id> --mode deep        # Deep web (~5min)
 nlm research start "query" --notebook-id <id> --source drive     # Fast drive
 nlm research start "query" --notebook-id <id> --force            # Override pending
-nlm research start "query" --notebook-id <id> --auto-import      # Auto wait (15min) and import
+# --auto-import disabled: use status and a separately verified manual import
 
 # Check progress
 nlm research status <notebook-id>                    # Poll until done (5min max, 30s interval)

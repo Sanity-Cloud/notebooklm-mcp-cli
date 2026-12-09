@@ -219,7 +219,7 @@ Omit `steering_prompt` to use the element card's description (same as a plain
 | Tool | Description |
 |------|-------------|
 | `research_start` | Start web/Drive research |
-| `research_status` | Poll progress; `import_state` is `not_requested`, `not_attempted`, `confirmed`, `unconfirmed`, or `guard_unavailable`. Unconfirmed results carry the stable `import_error=import_unconfirmed` and a reconciliation hint; do **not** retry an uncertain import blindly. Automatic imports require the original research task ID and use a durable exclusive local claim keyed by profile, notebook and that original task: repeated `auto_import=True` polls cannot resubmit the same task from clients sharing that storage. A crash, uncertain provider result or unavailable claim storage fails closed and requires manual reconciliation. This does **not** deduplicate other installations, external clients or explicit `research_import` calls. Provider task-ID mismatches are blocked, not guessed; POSIX parent directories are synced, but Windows power-loss durability still needs native verification. |
+| `research_status` | Poll research progress. When `auto_import=True`, source import is **blocked** with `import_state=blocked_identity` and `import_error=auto_import_provenance_unverified` until an authenticated account principal and durable original-operation identity are independently verified. Missing or mismatched IDs return `task_not_found` or `identity_unresolved` and never select a substitute task. No automatic provider import is attempted. Inspect existing notebook sources and, after verifying source/account/task provenance, use an explicitly authorized `research_import` call. Historic claim-guard primitives remain for future account-bound integration but are not a sufficient security boundary on their own. |
 | `research_import` | Import discovered sources (`timeout` and `cited_only` supported) |
 
 ### Notes (1 unified tool)
@@ -376,12 +376,11 @@ tag(action="select", query="ai research")  # Find notebooks by tag match
 
 ```
 1. research_start(query="AI trends 2026", mode="deep")  # retain original task_id
-2. research_status(notebook_id, task_id=original_task_id, auto_import=True)
-# Automatic import fails closed if provider task_id changed or cannot be bound.
-# Verify the task association before any separate manual import.
-# Or review sources first, then import manually:
-2a. research_status(notebook_id)  # waits up to 15 min, returns next_action hint
-2b. research_import(notebook_id, task_id, cited_only=True, timeout=600)  # optional cited subset
+2. research_status(notebook_id, task_id=original_task_id)  # inspect status and source IDs
+# Automatic import is disabled pending verified account and operation identity.
+3. Verify original task/account and reconcile existing notebook sources.
+4. research_import(notebook_id, original_task_id, cited_only=True, timeout=600)
+# Explicit manual source import only; do not replay uncertain provider operations.
 4. studio_create(notebook_id, artifact_type="audio", confirm=True)
 5. studio_status(notebook_id, artifact_id=created_artifact_id)  # poll one artifact
 6. download_artifact(notebook_id, artifact_type="audio", output_path="podcast.m4a")

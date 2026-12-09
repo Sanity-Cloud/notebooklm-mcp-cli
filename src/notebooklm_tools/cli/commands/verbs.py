@@ -948,7 +948,7 @@ def research_start_verb(
         False, "--force", "-f", help="Start new research even if one is already pending"
     ),
     auto_import: bool = typer.Option(
-        False, "--auto-import", help="Wait for research to complete and auto-import sources"
+        False, "--auto-import", help="Unavailable pending verified account/operation identity"
     ),
     profile: str | None = typer.Option(None, "--profile", "-p", help="Profile to use"),
 ) -> None:

@@ -402,9 +402,10 @@ Use `research_start` with:
 - `source`: `web` or `drive`
 - `mode`: `fast` (~30s) or `deep` (~5min, web only)
 
-Preferred workflow: `research_start` → `research_status(auto_import=True)`.
-For manual source selection, poll without auto-import and then call
-`research_import`. `research_start` accepts either `notebook_id` or `title`
+Preferred workflow: `research_start` → `research_status` without auto-import.
+Automatic imports are blocked pending verified account and original task identity.
+Reconcile source IDs and the initiating account before a separate, explicitly
+requested `research_import` call. `research_start` accepts either `notebook_id` or `title`
 to create a destination notebook. MCP status defaults to a 900-second wait
 with 30-second polling.
 
@@ -416,7 +417,7 @@ nlm research start "query" --notebook-id <id>              # Fast web (~30s)
 nlm research start "query" --title "New Research"           # Create destination notebook
 nlm research start "query" --notebook-id <id> --mode deep  # Deep web (~5min)
 nlm research start "query" --notebook-id <id> --source drive  # Drive search
-nlm research start "query" --notebook-id <id> --mode deep --auto-import
+# --auto-import is unavailable until durable account/task provenance is implemented
 
 # Check progress
 nlm research status <nb-id>                   # Poll until done
@@ -1123,7 +1124,7 @@ nlm notebook create "AI Research 2026"   # Capture ID
 nlm alias set ai <notebook-id>
 nlm research start "agentic AI trends" --notebook-id ai --mode deep
 nlm research status ai --max-wait 900    # Deep research can take up to 15 min
-nlm research import ai <task-id>         # Or use research start --auto-import
+nlm research import ai <task-id>         # Explicit, provenance-checked import
 nlm audio create ai --format deep_dive --confirm
 nlm studio status ai                     # Check generation progress
 ```

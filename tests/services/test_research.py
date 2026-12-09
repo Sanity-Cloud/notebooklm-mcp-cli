@@ -348,12 +348,12 @@ class TestPollResearch:
         # Short retry while the task is not visible, then the normal poll_interval.
         assert fake_clock.sleeps == [research_service.NO_RESEARCH_RETRY_INTERVAL, 10]
 
-    def test_auto_import_runs_after_empty_first_poll(self, mock_client, fake_clock):
-        """Regression for #346: auto_import must still import when the first poll is empty."""
+    def test_auto_import_blocks_after_empty_first_poll(self, mock_client, fake_clock):
+        """A delayed task remains visible, but auto-import stays blocked."""
         mock_client.poll_research.side_effect = [
             self._NO_RESEARCH,
             self._COMPLETED,  # poll loop sees it complete
-            self._COMPLETED,  # import_research re-fetches the task
+            self._COMPLETED,  # unused: import remains blocked
         ]
         mock_client.import_research_sources.return_value = [{"title": "A"}]
 
@@ -362,8 +362,9 @@ class TestPollResearch:
         )
 
         assert result["status"] == "completed"
-        assert result["imported"] is True
-        mock_client.import_research_sources.assert_called_once()
+        assert result["imported"] is None
+        assert result["import_state"] == "blocked_identity"
+        mock_client.import_research_sources.assert_not_called()
 
     def test_task_that_never_appears_stops_after_grace_not_max_wait(self, mock_client, fake_clock):
         """A task that never shows up must not make the caller wait out the full max_wait."""
@@ -457,8 +458,8 @@ class TestPollResearch:
         assert result["status"] == "in_progress"
         assert result.get("next_action") is None
 
-    def test_auto_import_calls_import_when_completed(self, mock_client):
-        """auto_import=True triggers import_research automatically on completion."""
+    def test_auto_import_blocks_without_verified_principal_and_start(self, mock_client):
+        """A matching completed ID alone never proves account and operation identity."""
         mock_client.poll_research.return_value = {
             "status": "completed",
             "task_id": "task-xyz",
@@ -470,12 +471,13 @@ class TestPollResearch:
         result = poll_research(mock_client, "nb-1", task_id="task-xyz", auto_import=True)
 
         assert result["status"] == "completed"
-        assert result.get("imported") is True
-        assert result["import_state"] == "confirmed"
-        mock_client.import_research_sources.assert_called_once()
+        assert result.get("imported") is None
+        assert result["import_state"] == "blocked_identity"
+        assert result["import_error"] == "auto_import_provenance_unverified"
+        mock_client.import_research_sources.assert_not_called()
 
-    def test_auto_import_failure_is_visible_without_retry(self, mock_client):
-        """Completed research must not conceal an uncertain source import."""
+    def test_auto_import_blocked_before_unsafe_provider_callback(self, mock_client):
+        """Even a potentially failing provider mutation is never attempted."""
         mock_client.poll_research.return_value = {
             "status": "completed",
             "task_id": "task-xyz",
@@ -489,15 +491,15 @@ class TestPollResearch:
         assert result["status"] == "completed"
         assert result["task_id"] == "task-xyz"
         assert result["imported"] is None
-        assert result["import_state"] == "unconfirmed"
-        assert result["import_error"] == "import_unconfirmed"
+        assert result["import_state"] == "blocked_identity"
+        assert result["import_error"] == "auto_import_provenance_unverified"
         assert "private details" not in str(result)
-        assert "not confirmed" in result["message"]
-        assert "reconcile" in result["next_action"]
-        mock_client.import_research_sources.assert_called_once()
+        assert "blocked" in result["message"]
+        assert "Reconcile" in result["next_action"]
+        mock_client.import_research_sources.assert_not_called()
 
-    def test_auto_import_repeated_completed_poll_is_read_only(self, mock_client):
-        """A repeated poll reuses the prior confirmation without a second import."""
+    def test_auto_import_repeated_completed_poll_never_sends(self, mock_client):
+        """Repeated status checks do not bypass the identity gate."""
         mock_client.poll_research.return_value = {
             "status": "completed",
             "task_id": "task-once",
@@ -509,13 +511,12 @@ class TestPollResearch:
         first = poll_research(mock_client, "nb-1", task_id="task-once", auto_import=True)
         second = poll_research(mock_client, "nb-1", task_id="task-once", auto_import=True)
 
-        assert first["imported"] is True
-        assert second["imported"] is True
-        assert first["import_state"] == second["import_state"] == "confirmed"
-        mock_client.import_research_sources.assert_called_once()
+        assert first["imported"] is second["imported"] is None
+        assert first["import_state"] == second["import_state"] == "blocked_identity"
+        mock_client.import_research_sources.assert_not_called()
 
-    def test_auto_import_failed_claim_does_not_replay(self, mock_client):
-        """Unknown provider success must not turn polling into duplicate writes."""
+    def test_auto_import_uncertain_callback_never_sends(self, mock_client):
+        """A potentially uncertain provider callback is blocked before submission."""
         mock_client.poll_research.return_value = {
             "status": "completed",
             "task_id": "task-uncertain",
@@ -528,9 +529,11 @@ class TestPollResearch:
         second = poll_research(mock_client, "nb-1", task_id="task-uncertain", auto_import=True)
 
         assert first["imported"] is second["imported"] is None
-        assert first["import_state"] == second["import_state"] == "unconfirmed"
-        assert first["import_error"] == second["import_error"] == "import_unconfirmed"
-        mock_client.import_research_sources.assert_called_once()
+        assert first["import_state"] == second["import_state"] == "blocked_identity"
+        assert (
+            first["import_error"] == second["import_error"] == "auto_import_provenance_unverified"
+        )
+        mock_client.import_research_sources.assert_not_called()
 
     def test_auto_import_requires_stable_original_task_id(self, mock_client):
         mock_client.poll_research.return_value = {
@@ -542,7 +545,7 @@ class TestPollResearch:
 
         status = poll_research(mock_client, "nb-1", auto_import=True)
         assert status["imported"] is None
-        assert status["import_state"] == "guard_unavailable"
+        assert status["import_state"] == "identity_unresolved"
         assert status["import_error"] == "import_task_identity_required"
         mock_client.import_research_sources.assert_not_called()
 
@@ -558,7 +561,7 @@ class TestPollResearch:
 
         first = poll_research(mock_client, "nb-1", task_id="original-id", auto_import=True)
         second = poll_research(mock_client, "nb-1", task_id="original-id", auto_import=True)
-        assert first["import_state"] == second["import_state"] == "guard_unavailable"
+        assert first["import_state"] == second["import_state"] == "identity_unresolved"
         assert first["import_error"] == second["import_error"] == "import_task_mismatch"
         assert first["imported"] is second["imported"] is None
         mock_client.import_research_sources.assert_not_called()
@@ -814,7 +817,38 @@ def test_missing_requested_task_cannot_expose_or_import_substitute(auto_import):
     assert result["sources_found"] == 0
     assert result["report"] == ""
     assert "task-B" not in str(result)
-    assert result["import_state"] == ("guard_unavailable" if auto_import else "not_requested")
+    assert result["import_state"] == ("task_not_found" if auto_import else "not_requested")
     if auto_import:
         assert result["import_error"] == "research_task_not_found"
+    client.import_research_sources.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("first_profile", "second_profile", "first_id", "second_id"),
+    [
+        ("same-name", "same-name", "task-1", "task-1"),
+        ("first-profile", "second-profile", "task-1", "task-1"),
+        ("same-profile", "same-profile", "task-1", "provider-mutated-task-2"),
+    ],
+)
+def test_automatic_import_never_sends_with_unverified_account_or_operation(
+    first_profile, second_profile, first_id, second_id
+):
+    """Account changes, profile aliases, and task-ID mutation cannot replay imports."""
+    client = MagicMock()
+    client._profile_name = first_profile
+    client._is_env_auth = False
+    client.poll_research.side_effect = lambda **kwargs: {
+        "status": "completed",
+        "task_id": kwargs["target_task_id"],
+        "sources": [{"id": "source-1"}],
+        "report": "synthetic",
+    }
+    first = poll_research(client, "notebook-N", task_id=first_id, auto_import=True)
+    client._profile_name = second_profile
+    second = poll_research(client, "notebook-N", task_id=second_id, auto_import=True)
+    for result in (first, second):
+        assert result["imported"] is None
+        assert result["import_state"] == "blocked_identity"
+        assert result["import_error"] == "auto_import_provenance_unverified"
     client.import_research_sources.assert_not_called()

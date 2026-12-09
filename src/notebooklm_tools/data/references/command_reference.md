@@ -516,7 +516,7 @@ nlm research start <query> [OPTIONS]
 | `--mode` | `fast` (default, ~30s) or `deep` (~5min, web only) |
 | `--source` | `web` (default) or `drive` |
 | `--force` | Override pending research |
-| `--auto-import` | Poll every 30 seconds for up to 900 seconds, then import completed results (alias: `--wait-and-import`) |
+| `--auto-import` | Disabled: fails before research starts until account and immutable research-operation identity can be verified (alias: `--wait-and-import`) |
 | `--profile` | Use specific profile |
 
 ### nlm research status

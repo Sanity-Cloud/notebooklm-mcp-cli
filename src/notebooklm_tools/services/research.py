@@ -8,7 +8,6 @@ from ..core.client import NotebookLMClient
 from ..core.constants import RESULT_TYPE_DEEP_REPORT
 from ..core.errors import RPCDriftError, RPCError
 from ._compat import TypedDict
-from ._research_import_guard import import_once
 from .errors import ServiceError, ValidationError
 
 VALID_SOURCES = ("web", "drive")
@@ -318,9 +317,9 @@ def poll_research(
         max_wait: Max seconds to wait (default: 0 = single check).
             When > 0, polls repeatedly until status is "completed" or
             the timeout is reached.
-        auto_import: Import at most once per profile/notebook/original task ID via
-            a durable claim. Requires explicit task_id to survive provider ID
-            mutations. Unknown outcomes block replay until reconciliation.
+        auto_import: Request an automatic import. Blocked until the authenticated
+            principal and immutable original research operation can both be
+            verified. Manual import remains explicitly caller controlled.
         no_research_grace: Seconds to keep retrying when the poll comes back empty
             for a known task_id (a task started moments ago may not be visible
             yet). Only applies while blocking (max_wait > 0) with a task_id, and
@@ -401,7 +400,7 @@ def poll_research(
                 "any manual import; do not import a guessed provider task."
             ),
             "imported": None,
-            "import_state": "guard_unavailable" if auto_import else "not_requested",
+            "import_state": "task_not_found" if auto_import else "not_requested",
         }
         if auto_import:
             response["import_error"] = "research_task_not_found"
@@ -428,22 +427,23 @@ def poll_research(
         # provider task-ID changes. Never auto-import without that binding.
         if not isinstance(task_id, str) or not task_id.strip():
             imported = None
-            import_state = "guard_unavailable"
+            import_state = "identity_unresolved"
             import_error = "import_task_identity_required"
         elif not isinstance(completed_task_id, str) or completed_task_id != task_id:
             # Core polling can fall back to a different task when the provider
             # mutates IDs. That fallback is acceptable for display, never for
             # a non-idempotent import of an unproven task.
             imported = None
-            import_state = "guard_unavailable"
+            import_state = "identity_unresolved"
             import_error = "import_task_mismatch"
         else:
-            imported, import_state, import_error = import_once(
-                client,
-                notebook_id,
-                task_id,
-                lambda: import_research(client, notebook_id, task_id),
-            )
+            # The current API exposes only a mutable local profile label, not
+            # a verified authenticated principal and immutable research-start
+            # operation identity. Do not risk replay after account or task-ID
+            # changes. Explicit manual import remains a separate user action.
+            imported = None
+            import_state = "blocked_identity"
+            import_error = "auto_import_provenance_unverified"
 
     response = {
         "status": status,
@@ -469,14 +469,23 @@ def poll_research(
         if import_error == "import_task_identity_required":
             response["message"] = "Automatic import skipped: original task ID is required."
             response["next_action"] = (
-                "Pass the original research_start task_id to research_status "
-                "with auto_import=True; check existing notebook sources first."
+                "Poll with the original task ID without auto-import, then "
+                "reconcile existing notebook sources before any manual import."
             )
         elif import_error == "import_task_mismatch":
             response["message"] = "Automatic import blocked: provider task identity changed."
             response["next_action"] = (
                 "Confirm the original-to-provider research task association before "
                 "using the explicitly requested manual import; do not auto-retry."
+            )
+        elif import_error == "auto_import_provenance_unverified":
+            response["message"] = (
+                "Automatic import blocked: account and original research "
+                "operation identity cannot be verified."
+            )
+            response["next_action"] = (
+                "Reconcile notebook source IDs and the initiating account, then "
+                "use explicitly authorized research_import if still required."
             )
         else:
             response["message"] = (

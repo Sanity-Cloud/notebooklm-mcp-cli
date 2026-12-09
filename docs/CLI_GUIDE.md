@@ -222,7 +222,7 @@ ffmpeg -i raw.m4a -acodec libmp3lame -q:a 2 podcast.mp3
 nlm research start "query" --notebook-id <id> --mode fast  # Quick search
 nlm research start "query" --notebook-id <id> --mode deep  # Extended research
 nlm research start "query" --notebook-id <id> --source drive  # Search Drive
-nlm research start "query" --notebook-id <id> --auto-import # Start, poll, and import in one step
+# Automatic import is temporarily blocked pending verified account/operation identity.
 nlm research status <notebook> --max-wait 300              # Poll until done
 nlm research import <notebook> <task-id>                   # Import sources
 nlm research import <notebook> <task-id> --timeout 600     # Custom timeout (default: 300s)
