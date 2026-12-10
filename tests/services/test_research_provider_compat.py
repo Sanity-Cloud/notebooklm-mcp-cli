@@ -374,6 +374,55 @@ def test_mixed_confirmed_and_unclaimed_blocks_without_bogus_success():
     assert sent == ["ab"]
 
 
+def test_windows_raced_claim_root_is_not_taken_over(monkeypatch):
+    import os
+    from pathlib import Path
+
+    if os.name != "nt":
+        pytest.skip("Windows contested directory ownership only")
+    import win32con
+    import win32security
+
+    from notebooklm_tools.services import _research_import_selection as selection
+
+    root = guard.get_storage_dir() / "research-auto-import-claims"
+    assert not root.exists()
+    original_mkdir = Path.mkdir
+    secured = []
+    sent = []
+
+    def raced_mkdir(path, mode=0o777, parents=False, exist_ok=False):
+        if path == root:
+            original_mkdir(path, mode=mode, parents=parents, exist_ok=False)
+            (root / "research-source-claims-v2.sqlite3").write_bytes(b"foreign database")
+            everyone = win32security.CreateWellKnownSid(win32security.WinWorldSid, None)
+            dacl = win32security.ACL()
+            dacl.AddAccessAllowedAce(win32security.ACL_REVISION, win32con.GENERIC_WRITE, everyone)
+            sd = win32security.SECURITY_DESCRIPTOR()
+            sd.SetSecurityDescriptorDacl(True, dacl, False)
+            win32security.SetFileSecurity(
+                str(root),
+                win32security.DACL_SECURITY_INFORMATION
+                | win32security.PROTECTED_DACL_SECURITY_INFORMATION,
+                sd,
+            )
+            raise FileExistsError("simulated competing creator")
+        return original_mkdir(path, mode=mode, parents=parents, exist_ok=exist_ok)
+
+    monkeypatch.setattr(Path, "mkdir", raced_mkdir)
+    monkeypatch.setattr(guard, "_secure_new_claim_dir", lambda path: secured.append(path))
+    result = selection.import_selected_once(
+        _Client(), "nb", "task", [_source("a")], lambda: sent.append("bad")
+    )
+    assert result[1] == "guard_unavailable"
+    assert not sent and not secured
+    assert (root / "research-source-claims-v2.sqlite3").read_bytes() == b"foreign database"
+    acl = win32security.GetFileSecurity(
+        str(root), win32security.DACL_SECURITY_INFORMATION
+    ).GetSecurityDescriptorDacl()
+    assert acl.GetAceCount() == 1
+
+
 def test_new_windows_claim_root_has_token_user_owner():
     import os
 

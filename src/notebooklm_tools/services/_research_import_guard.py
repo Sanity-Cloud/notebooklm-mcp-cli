@@ -127,8 +127,15 @@ def _claim_path(client: object, notebook_id: str, task_id: str) -> Path:
     _reject_links(storage_root)
     root = storage_root / "research-auto-import-claims"
     _reject_links(root)
-    created = not root.exists()
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # An existence check followed by exist_ok=True must never authorize
+    # ownership/DACL replacement: a different process could create the root
+    # between those calls. Exclusive creation proves this invocation won.
+    try:
+        root.mkdir(mode=0o700, parents=False, exist_ok=False)
+    except FileExistsError:
+        created = False
+    else:
+        created = True
     _reject_links(root)
     if not root.is_dir():
         raise ValueError("Unsafe automatic import claim directory")
