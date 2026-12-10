@@ -10,6 +10,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import secrets
+import stat
 import time
 from collections.abc import Callable
 from typing import Any
@@ -19,6 +21,7 @@ from ._research_import_guard import (
     _confirmed,
     _legacy_claim_paths,
     _mark_confirmed,
+    _reject_links,
     _sync_parent,
 )
 
@@ -31,6 +34,32 @@ def _source_key(source: object) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ValueError("Research source lacks stable ID or URL")
     return value.strip().rstrip("/")
+
+
+def _release_unsubmitted_reservations(owned: list[tuple[Any, int, int]]) -> bool:
+    """Remove only files created by this attempt before provider dispatch.
+
+    A matching inode prevents deleting a competing reservation after a path
+    replacement. The state is deliberately not called provider-unknown when
+    reservation acquisition fails; the provider callback has not been entered.
+    """
+    clean = True
+    for path, device, inode in reversed(owned):
+        try:
+            _reject_links(path)
+            current = path.lstat()
+            if (
+                not stat.S_ISREG(current.st_mode)
+                or current.st_nlink != 1
+                or (current.st_dev, current.st_ino) != (device, inode)
+            ):
+                clean = False
+                continue
+            path.unlink()
+            _sync_parent(path.parent)
+        except (OSError, ValueError, TypeError):
+            clean = False
+    return clean
 
 
 def import_selected_once(
@@ -76,23 +105,47 @@ def import_selected_once(
     except (OSError, ValueError, TypeError):
         return None, "guard_unavailable", "import_guard_unavailable"
 
-    # Reserve in deterministic order. Never dispatch if any selected
-    # source is claimed by another process. A crash leaves pending receipts.
+    # A multi-source reservation is not atomic at the filesystem level.
+    # Track every newly created file so an incomplete acquisition cannot
+    # permanently poison a source the provider has never seen. No cleanup is
+    # allowed once callback execution starts, since the outcome may be unknown.
+    owned: list[tuple[Any, int, int]] = []
+    nonce = secrets.token_hex(16)
     for path in sorted(paths):
         try:
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        except FileExistsError:
-            return None, "unconfirmed", "import_unconfirmed"
+        except (FileExistsError, OSError):
+            clean = _release_unsubmitted_reservations(owned)
+            return (
+                None,
+                "guard_unavailable",
+                "import_reservation_conflict" if clean else "import_reservation_cleanup_failed",
+            )
+        # Own the inode from the instant O_EXCL succeeds, including if the
+        # receipt write or fsync fails before a full JSON body exists.
+        try:
+            metadata = os.fstat(fd)
+            owned.append((path, metadata.st_dev, metadata.st_ino))
         except OSError:
-            return None, "guard_unavailable", "import_guard_unavailable"
+            os.close(fd)
+            _release_unsubmitted_reservations(owned)
+            return None, "guard_unavailable", "import_reservation_cleanup_failed"
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump({"state": "pending", "timestamp": int(time.time())}, handle)
+                json.dump(
+                    {"state": "pending", "timestamp": int(time.time()), "reservation_id": nonce},
+                    handle,
+                )
                 handle.flush()
                 os.fsync(handle.fileno())
             _sync_parent(path.parent)
         except (OSError, ValueError, TypeError):
-            return None, "unconfirmed", "import_unconfirmed"
+            clean = _release_unsubmitted_reservations(owned)
+            return (
+                None,
+                "guard_unavailable",
+                "import_reservation_write_failed" if clean else "import_reservation_cleanup_failed",
+            )
 
     try:
         callback()
