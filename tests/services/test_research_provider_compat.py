@@ -199,7 +199,7 @@ def test_atomic_selection_overlap_never_poison_unselected_sources():
     sent = []
     assert import_selected_once(_Client(), "nb", "task", [a, b], lambda: sent.append("ab"))[0]
     result = import_selected_once(_Client(), "nb", "task", [b, c], lambda: sent.append("bc"))
-    assert result[1] == "confirmed"
+    assert result == (None, "partial", "import_selection_partially_confirmed")
     assert _claim_state(c) is None
     assert import_selected_once(_Client(), "nb", "task", [c], lambda: sent.append("c"))[0]
     assert sent == ["ab", "c"]
@@ -246,7 +246,7 @@ def test_no_pathname_unlink_is_used_on_conflict(monkeypatch):
 
     monkeypatch.setattr(Path, "unlink", forbid_unlink)
     result = import_selected_once(_Client(), "nb", "task", [b, c], lambda: None)
-    assert result[1] == "confirmed"
+    assert result == (None, "partial", "import_selection_partially_confirmed")
     assert _claim_state(c) is None
 
 
@@ -331,3 +331,102 @@ def test_concurrent_overlapping_multi_source_imports_never_double_send():
     assert _claim_state(c) is None
     assert import_selected_once(_Client(), "nb", "task", [c], lambda: sent.append("c"))[0]
     assert sent == ["ab", "c"]
+
+
+def test_all_confirmed_sources_report_confirmed_without_second_send():
+    a, b = _source("a"), _source("b")
+    sent = []
+    assert import_selected_once(_Client(), "nb", "task", [a, b], lambda: sent.append("first"))[0]
+    assert import_selected_once(_Client(), "nb", "task", [a, b], lambda: sent.append("repeat")) == (
+        True,
+        "confirmed",
+        None,
+    )
+    assert sent == ["first"]
+
+
+def test_mixed_pending_and_unclaimed_does_not_send_or_claim_remainder():
+    a, b, c = _source("a"), _source("b"), _source("c")
+    sent = []
+
+    def unknown():
+        sent.append("attempt")
+        raise TimeoutError("provider unknown")
+
+    assert import_selected_once(_Client(), "nb", "task", [a, b], unknown)[1] == "unconfirmed"
+    assert import_selected_once(
+        _Client(), "nb", "task", [b, c], lambda: sent.append("overlap")
+    ) == (None, "unconfirmed", "import_unconfirmed")
+    assert _claim_state(c) is None
+    assert sent == ["attempt"]
+
+
+def test_mixed_confirmed_and_unclaimed_blocks_without_bogus_success():
+    a, b, c = _source("a"), _source("b"), _source("c")
+    sent = []
+    assert import_selected_once(_Client(), "nb", "task", [a, b], lambda: sent.append("ab"))[0]
+    assert import_selected_once(_Client(), "nb", "task", [b, c], lambda: sent.append("bc")) == (
+        None,
+        "partial",
+        "import_selection_partially_confirmed",
+    )
+    assert _claim_state(c) is None
+    assert sent == ["ab"]
+
+
+def test_windows_database_handle_blocks_path_replacement():
+    import os
+
+    if os.name != "nt":
+        pytest.skip("Windows kernel file share semantics only")
+    from notebooklm_tools.services import _research_import_selection as selection
+
+    root = guard._claim_path(_Client(), "nb", "task").parent
+    db = root / "research-source-claims-v2.sqlite3"
+    conn, fd, lock = selection._open_claim_store(db)
+    replacement = db.with_suffix(".replacement")
+    try:
+        with pytest.raises(OSError):
+            db.rename(replacement)
+        assert db.exists()
+        assert not replacement.exists()
+        assert selection._verify_bound_path(db, fd) is None
+    finally:
+        conn.close()
+        os.close(fd)
+        lock.Close()
+
+
+def test_existing_broad_windows_claim_root_fails_closed_before_send():
+    import os
+
+    if os.name != "nt":
+        pytest.skip("Windows DACL validation only")
+    import win32con
+    import win32security
+
+    from notebooklm_tools.services import _research_import_selection as selection
+
+    # Give Everyone write to THIS DISPOSABLE test root, not the user's store.
+    root = guard.get_storage_dir() / "research-auto-import-claims"
+    root.mkdir(parents=True, exist_ok=True)
+    current = win32security.GetFileSecurity(
+        str(root), win32security.OWNER_SECURITY_INFORMATION
+    ).GetSecurityDescriptorOwner()
+    everyone = win32security.CreateWellKnownSid(win32security.WinWorldSid, None)
+    dacl = win32security.ACL()
+    dacl.AddAccessAllowedAce(win32security.ACL_REVISION, win32con.GENERIC_ALL, current)
+    dacl.AddAccessAllowedAce(win32security.ACL_REVISION, win32con.GENERIC_WRITE, everyone)
+    sd = win32security.SECURITY_DESCRIPTOR()
+    sd.SetSecurityDescriptorDacl(True, dacl, False)
+    win32security.SetFileSecurity(
+        str(root),
+        win32security.DACL_SECURITY_INFORMATION | win32security.PROTECTED_DACL_SECURITY_INFORMATION,
+        sd,
+    )
+    sent = []
+    result = selection.import_selected_once(
+        _Client(), "nb", "task", [_source("a")], lambda: sent.append("bad")
+    )
+    assert result[1] == "guard_unavailable"
+    assert sent == []

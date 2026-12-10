@@ -710,12 +710,23 @@ def import_research(
         raise ConflictError(
             "Research import was already confirmed; no new provider write attempted.",
             user_message=(
-                "One or more selected research sources were already imported. "
+                "All selected research sources were already imported. "
                 "Check notebook sources and request only new sources."
             ),
             category="conflict",
             retryable=False,
             debug_code="import_already_confirmed",
+        )
+    if state == "partial":
+        raise ConflictError(
+            "Research import selection overlaps confirmed sources; no write attempted.",
+            user_message=(
+                "Some requested sources were already imported, while others "
+                "were not. Request only the remaining sources explicitly."
+            ),
+            category="conflict",
+            retryable=False,
+            debug_code="import_selection_partially_confirmed",
         )
     if state == "unconfirmed":
         raise ServiceError(

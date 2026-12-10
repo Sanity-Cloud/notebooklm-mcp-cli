@@ -30,6 +30,31 @@ def _reject_links(path: Path) -> None:
             raise ValueError("Research import claim path contains a link")
 
 
+def _secure_new_claim_dir(path: Path) -> None:
+    """Restrict a newly created Windows claim root to the process owner.
+
+    POSIX mkdir(mode=0700) already establishes the filesystem boundary.
+    The Windows default inherited DACL is not equivalent to mode 0700.
+    """
+    if os.name != "nt":
+        return
+    import win32api
+    import win32con
+    import win32security
+
+    token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32con.TOKEN_QUERY)
+    owner = win32security.GetTokenInformation(token, win32security.TokenUser)[0]
+    acl = win32security.ACL()
+    acl.AddAccessAllowedAce(win32security.ACL_REVISION, win32con.GENERIC_ALL, owner)
+    descriptor = win32security.SECURITY_DESCRIPTOR()
+    descriptor.SetSecurityDescriptorDacl(True, acl, False)
+    win32security.SetFileSecurity(
+        str(path),
+        win32security.DACL_SECURITY_INFORMATION | win32security.PROTECTED_DACL_SECURITY_INFORMATION,
+        descriptor,
+    )
+
+
 def _sync_parent(path: Path) -> None:
     """Persist directory entries on POSIX; Windows needs separate power-loss QA."""
     if os.name != "posix":
@@ -101,6 +126,8 @@ def _claim_path(client: object, notebook_id: str, task_id: str) -> Path:
     if not root.is_dir():
         raise ValueError("Unsafe automatic import claim directory")
     if created:
+        _secure_new_claim_dir(root)
+        _reject_links(root)
         _sync_parent(storage_root)
     # The configured profile is an eligibility check, not authenticated user
     # identity. A shared notebook/task key is deliberately conservative: it
