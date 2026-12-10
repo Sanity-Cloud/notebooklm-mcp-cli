@@ -243,7 +243,7 @@ def check_status(
                             task_id=task_id,
                             compact=compact,
                         )
-                        if result["status"] == "completed":
+                        if result["status"] != "in_progress":
                             break
                         remaining = deadline - time.monotonic()
                         if remaining <= 0:

@@ -8,7 +8,7 @@ from ..core.client import NotebookLMClient
 from ..core.constants import RESULT_TYPE_DEEP_REPORT
 from ..core.errors import RPCDriftError, RPCError
 from ._compat import TypedDict
-from ._research_import_guard import import_once
+from ._research_import_selection import import_selected_once
 from .errors import ConflictError, ServiceError, ValidationError
 
 VALID_SOURCES = ("web", "drive")
@@ -21,7 +21,7 @@ NO_RESEARCH_GRACE_SECONDS = 90
 # Delay between those retries (capped by poll_interval so callers can ask for faster).
 NO_RESEARCH_RETRY_INTERVAL = 5
 
-_CITATION_MARKER_RE = re.compile(r"\[([0-9][0-9\s,;\-\u2013\u2014]*)\]")
+_CITATION_MARKER_RE = re.compile(r"\[(?:cite:\s*)?([0-9][0-9\s,;\-\u2013\u2014]*)\]", re.IGNORECASE)
 _BIBLIOGRAPHY_LINE_RE = re.compile(r"^[ \t]*(\d+)\.[ \t]+(.+)[ \t]*$")
 _BIBLIOGRAPHY_HEADING_RE = re.compile(
     r"(?im)^[ \t]{0,3}(?:#{1,6}[ \t]+)?"
@@ -121,19 +121,24 @@ def _parse_citation_numbers(report: str) -> set[int]:
     return numbers
 
 
-def _parse_bibliography_urls(report: str) -> tuple[dict[int, str], str]:
+def _parse_bibliography_urls(
+    report: str, known_urls: set[str] | None = None
+) -> tuple[dict[int, str], str]:
     """Resolve only a structurally identified trailing reference section.
 
     A numbered narrative instruction is not bibliography authority. Require
-    a recognized standalone heading and a terminal block containing only
-    numbered reference entries, each with exactly one URL. We intentionally
-    reject unrecognized/provider-changed formats instead of guessing.
+    a recognized standalone heading or terminal horizontal rule followed by
+    sequential numbered references. Exactly one URL per entry must match a
+    discovered source; ambiguous or unstructured formats fail closed.
     """
     headings = list(_BIBLIOGRAPHY_HEADING_RE.finditer(report))
+    # Gemini Deep Research commonly separates its numbered reference list with
+    # a Markdown horizontal rule rather than a heading.
+    headings.extend(re.finditer(r"(?m)^[ \t]*-{3,}[ \t]*$", report))
     if not headings:
         return {}, report
 
-    heading = headings[-1]
+    heading = max(headings, key=lambda match: match.start())
     body = report[: heading.start()]
     tail = report[heading.end() :]
     bibliography: dict[int, str] = {}
@@ -146,9 +151,13 @@ def _parse_bibliography_urls(report: str) -> tuple[dict[int, str], str]:
             return {}, report
         number = int(match.group(1))
         urls = _extract_urls(match.group(2))
-        if number != expected_number or len(urls) != 1:
+        # A Gemini Markdown link can repeat its URL in both label and href;
+        # some reports include two distinct URLs. Exactly one may identify a
+        # discovered source. Never authorize an ambiguous bibliography entry.
+        matches = [url for url in urls if known_urls is None or url in known_urls]
+        if number != expected_number or len(matches) != 1:
             return {}, report
-        bibliography[number] = urls[0]
+        bibliography[number] = matches[0]
         expected_number += 1
 
     return bibliography, body
@@ -189,9 +198,9 @@ def _is_importable_source(source: object) -> bool:
 def _derive_cited_source_positions(report: str, sources: list[object]) -> set[int]:
     """Authorize only sources identified by an unambiguous numbered citation.
 
-    Explicit inline [n] markers must resolve to exactly one numbered
-    bibliography URL, which in turn must identify exactly one source. URLs
-    elsewhere in the report and title prose are not citation authorization.
+    Explicit inline [n] or [cite: n] markers must resolve to exactly one
+    numbered reference URL identifying one discovered source. Bare links
+    elsewhere in a report or title mentions are not citation authority.
     """
     if not report or not sources:
         return set()
@@ -199,7 +208,7 @@ def _derive_cited_source_positions(report: str, sources: list[object]) -> set[in
     url_to_positions = _source_positions_by_url(sources)
     # Only a recognized trailing references block can bind citation markers.
     # Without that structure, even a numbered narrative line is not evidence.
-    bibliography, body = _parse_bibliography_urls(report)
+    bibliography, body = _parse_bibliography_urls(report, set(url_to_positions))
     cited_positions: set[int] = set()
     for citation_number in _parse_citation_numbers(body):
         url = bibliography.get(citation_number)
@@ -294,14 +303,16 @@ def start_research(
         raise ServiceError(f"Failed to start research: {e}") from e
 
     if result:
-        return {
-            "task_id": result.get("task_id", ""),
-            "notebook_id": result.get("notebook_id", notebook_id),
-            "query": query,
-            "source": source,
-            "mode": mode,
-            "message": "Research started. Use research_status to check progress.",
-        }
+        task_id = result.get("task_id")
+        if isinstance(task_id, str) and task_id.strip():
+            return {
+                "task_id": task_id.strip(),
+                "notebook_id": result.get("notebook_id", notebook_id),
+                "query": query,
+                "source": source,
+                "mode": mode,
+                "message": "Research started. Use research_status to check progress.",
+            }
 
     raise ServiceError(
         "Research start returned no data",
@@ -347,6 +358,8 @@ def poll_research(
     Raises:
         ServiceError: If the poll fails
     """
+    if poll_interval < 1 or max_wait < 0:
+        raise ValidationError("poll_interval must be >= 1 and max_wait must be >= 0")
     # Reject explicit malformed IDs before calling any client, including
     # customized clients that may not implement core's fail-closed contract.
     # None alone signals query-only / unfiltered discovery.
@@ -463,6 +476,11 @@ def poll_research(
             imported = None
             import_state = "identity_unresolved"
             import_error = "import_task_mismatch"
+        elif not result.get("sources"):
+            # Nothing to import — avoid writing an unconfirmed claim file when no
+            # import RPC is ever attempted.
+            imported = False
+            import_state = "not_attempted"
         else:
             # The current API exposes only a mutable local profile label, not
             # a verified authenticated principal and immutable research-start
@@ -605,7 +623,7 @@ def _prepare_research_import(
             all_sources[idx] for idx in source_indices if 0 <= idx < len(all_sources)
         ]
     else:
-        sources_to_import = all_sources
+        sources_to_import = [source for source in all_sources if _is_importable_source(source)]
 
     if not sources_to_import:
         raise ValidationError(
@@ -666,14 +684,12 @@ def import_research(
     timeout: float = 300.0,
     cited_only: bool = False,
 ) -> ResearchImportResult:
-    """Import a completed task once under a durable, conservative local claim.
+    """Import selected sources under per-source durable local reservations.
 
-    Manual and automatic imports share a notebook/task claim in the same local
-    storage root. Profile labels are not authenticated account IDs; therefore
-    a profile switch cannot authorize a second import of the same task.
-    Repeated calls, different source subsets, unknown outcomes, unavailable
-    storage, and environment-only auth cannot blindly retry a provider write.
-    One installation cannot deduplicate independent remote installations.
+    Disjoint selections can be imported incrementally. Overlapping selections,
+    unknown outcomes, and pre-existing task-wide legacy claims remain blocked.
+    Profile labels never authorize a duplicate mutation; env-cookie clients
+    must provide nonempty actual cookies. Cross-installation dedupe is unproven.
     """
     # All read-only preconditions precede claim creation. A valid task may
     # change between this read and the send; no fallback task is ever selected.
@@ -685,15 +701,17 @@ def import_research(
             _dispatch_research_import(client, notebook_id, task_id, sources, timeout)
         )
 
-    imported, state, _error = import_once(client, notebook_id, task_id, _send_claimed)
+    imported, state, _error = import_selected_once(
+        client, notebook_id, task_id, sources, _send_claimed
+    )
     if imported is True and first_result:
         return first_result[0]
     if state == "confirmed":
         raise ConflictError(
             "Research import was already confirmed; no new provider write attempted.",
             user_message=(
-                "Research sources were previously imported for this task. "
-                "Check notebook sources; repeated imports are blocked."
+                "One or more selected research sources were already imported. "
+                "Check notebook sources and request only new sources."
             ),
             category="conflict",
             retryable=False,

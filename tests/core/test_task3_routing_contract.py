@@ -508,12 +508,15 @@ def test_dummy_e2e_marker():
     nested_home.mkdir()
     env["HOME"] = str(nested_home)
     env["USERPROFILE"] = str(nested_home)
+    env["TEMP"] = str(nested_home)
+    env["TMP"] = str(nested_home)
 
     res = subprocess.run(
         [sys.executable, "-m", "pytest", str(probe_test), "-m", "e2e", "-q"],
         env=env,
         capture_output=True,
         text=True,
+        cwd=str(tmp_path),
     )
     assert res.returncode == 0, f"pytest failed with output: {res.stdout}\n{res.stderr}"
     assert "1 passed" in res.stdout

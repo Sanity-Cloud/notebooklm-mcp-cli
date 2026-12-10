@@ -85,7 +85,7 @@ def test_cross_profile_aliases_conservatively_share_a_claim():
     second.import_research_sources.assert_not_called()
 
 
-def test_second_subset_of_same_task_requires_reconciliation():
+def test_disjoint_subset_of_same_task_can_import_incrementally_without_replay():
     client = _client()
     assert (
         research.import_research(client, "notebook", "task-original", source_indices=[0])[
@@ -93,10 +93,20 @@ def test_second_subset_of_same_task_requires_reconciliation():
         ]
         == 1
     )
+    assert (
+        research.import_research(client, "notebook", "task-original", source_indices=[1])[
+            "imported_count"
+        ]
+        == 1
+    )
+    assert client.import_research_sources.call_count == 2
+    assert client.import_research_sources.call_args_list[0].kwargs["sources"][0]["title"] == "First"
+    assert (
+        client.import_research_sources.call_args_list[1].kwargs["sources"][0]["title"] == "Second"
+    )
     with pytest.raises(ConflictError):
         research.import_research(client, "notebook", "task-original", source_indices=[1])
-    client.import_research_sources.assert_called_once()
-    assert client.import_research_sources.call_args.kwargs["sources"][0]["title"] == "First"
+    assert client.import_research_sources.call_count == 2
 
 
 def test_manual_then_auto_does_not_send_again():

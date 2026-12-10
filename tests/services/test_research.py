@@ -255,7 +255,7 @@ class TestPollResearch:
             {
                 "status": "completed",
                 "task_id": "t-1",
-                "sources": [{"title": "A"}],
+                "sources": [{"title": "A", "url": "https://example.test/a"}],
                 "report": "Done",
             },
         ]
@@ -433,7 +433,7 @@ class TestPollResearch:
         mock_client.poll_research.return_value = {
             "status": "completed",
             "task_id": "task-xyz",
-            "sources": [{"title": "A"}],
+            "sources": [{"title": "A", "url": "https://example.test/a"}],
             "report": "Done",
         }
 
@@ -571,7 +571,7 @@ class TestPollResearch:
         mock_client.poll_research.return_value = {
             "status": "completed",
             "task_id": "task-xyz",
-            "sources": [{"title": "A"}],
+            "sources": [{"title": "A", "url": "https://example.test/a"}],
             "report": "Done",
         }
 
@@ -601,7 +601,11 @@ class TestImportResearch:
         mock_client.poll_research.return_value = {
             "status": "completed",
             "task_id": "task-1",
-            "sources": [{"title": "A"}, {"title": "B"}, {"title": "C"}],
+            "sources": [
+                {"title": "A", "url": "https://example.test/a"},
+                {"title": "B", "url": "https://example.test/b"},
+                {"title": "C", "url": "https://example.test/c"},
+            ],
         }
         mock_client.import_research_sources.return_value = [
             {"title": "A"},
@@ -622,7 +626,7 @@ class TestImportResearch:
         mock_client.poll_research.return_value = {
             "status": "completed",
             "task_id": "mutated-task-999",
-            "sources": [{"title": "A"}],
+            "sources": [{"title": "A", "url": "https://example.test/a"}],
         }
 
         with pytest.raises(ServiceError, match="identity mismatch"):
@@ -634,7 +638,11 @@ class TestImportResearch:
         mock_client.poll_research.return_value = {
             "status": "completed",
             "task_id": "task-1",
-            "sources": [{"title": "A"}, {"title": "B"}, {"title": "C"}],
+            "sources": [
+                {"title": "A", "url": "https://example.test/a"},
+                {"title": "B", "url": "https://example.test/b"},
+                {"title": "C", "url": "https://example.test/c"},
+            ],
         }
         mock_client.import_research_sources.return_value = [{"title": "B"}]
 
@@ -642,7 +650,7 @@ class TestImportResearch:
 
         # Verify the correct source was passed
         call_args = mock_client.import_research_sources.call_args
-        assert call_args.kwargs["sources"] == [{"title": "B"}]
+        assert call_args.kwargs["sources"] == [{"title": "B", "url": "https://example.test/b"}]
 
     def test_import_cited_only_resolves_bibliography_urls(self, mock_client):
         sources = [
@@ -752,7 +760,7 @@ class TestImportResearch:
         mock_client.poll_research.return_value = {
             "status": "completed",
             "task_id": "task-1",
-            "sources": [{"title": "A"}],
+            "sources": [{"title": "A", "url": "https://example.test/a"}],
         }
         with pytest.raises(ValidationError, match="indices"):
             import_research(mock_client, "nb-1", "task-1", source_indices=[99])
@@ -761,7 +769,7 @@ class TestImportResearch:
         mock_client.poll_research.return_value = {
             "status": "completed",
             "task_id": "task-1",
-            "sources": [{"title": "A"}],
+            "sources": [{"title": "A", "url": "https://example.test/a"}],
         }
         mock_client.import_research_sources.side_effect = RuntimeError("fail")
         with pytest.raises(ServiceError, match="unconfirmed") as error:
@@ -773,7 +781,7 @@ class TestImportResearch:
         mock_client.poll_research.return_value = {
             "status": "completed",
             "task_id": "task-1",
-            "sources": [{"title": "A"}],
+            "sources": [{"title": "A", "url": "https://example.test/a"}],
         }
         mock_client.import_research_sources.return_value = None
         with pytest.raises(ServiceError, match="unconfirmed") as error:
@@ -786,7 +794,7 @@ class TestImportResearch:
         mock_client.poll_research.return_value = {
             "status": "completed",
             "task_id": "task-1",
-            "sources": [{"title": "A"}],
+            "sources": [{"title": "A", "url": "https://example.test/a"}],
         }
         mock_client.import_research_sources.return_value = [{"title": "A"}]
 
@@ -800,7 +808,7 @@ class TestImportResearch:
         mock_client.poll_research.return_value = {
             "status": "completed",
             "task_id": "task-1",
-            "sources": [{"title": "A"}],
+            "sources": [{"title": "A", "url": "https://example.test/a"}],
         }
         mock_client.import_research_sources.return_value = [{"title": "A"}]
 

@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 2026-12-09 | upstream v0.18.0 source integration (not deployed)
+
+- Integrates upstream Interactive Sites generation/download support, Deep Research
+  UUID-versus-report-token correction, CLI polling deadline/terminal status fixes,
+  HTML ERROR-log redaction and native `[cite: n]` citation compatibility.
+- **SanityCloud deviation:** automatic research imports remain blocked until
+  authenticated account and immutable research-start provenance can be verified.
+  Cookie-authenticated manual imports may use explicit selected-source claims.
+- Manual imports now reserve stable **individual source** identities, allowing
+  disjoint incremental selections while blocking overlapping, legacy task-wide
+  claims and unknown-outcome replay. This does not guarantee cross-installation
+  exactly-once behavior.
+- Real-provider citation format was reproduced using sanitized provider-shaped
+  fixtures; no live account or notebook writes were performed in this integration.
+- Source tests/reviews/merge and production deployment are separate acceptance
+  gates. Upstream PRs #439-#443 were closed unmerged after live compatibility
+  feedback; the narrower upstream v0.18.0 fixes govern compatibility.
+
 ### SanityCloud fork security hold
 
 - Explicit research task IDs no longer fall back to a different query, most recent
