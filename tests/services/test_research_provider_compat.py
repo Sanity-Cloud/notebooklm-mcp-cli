@@ -376,27 +376,33 @@ def test_mixed_confirmed_and_unclaimed_blocks_without_bogus_success():
 
 def test_windows_raced_claim_root_is_not_taken_over(monkeypatch):
     import os
-    from pathlib import Path
 
     if os.name != "nt":
         pytest.skip("Windows contested directory ownership only")
+    import win32api
     import win32con
+    import win32file
     import win32security
 
     from notebooklm_tools.services import _research_import_selection as selection
 
     root = guard.get_storage_dir() / "research-auto-import-claims"
     assert not root.exists()
-    original_mkdir = Path.mkdir
-    secured = []
+    original_create = win32file.CreateDirectory
     sent = []
+    owner_before = []
 
-    def raced_mkdir(path, mode=0o777, parents=False, exist_ok=False):
-        if path == root:
-            original_mkdir(path, mode=mode, parents=parents, exist_ok=False)
+    def raced_create(path, attributes):
+        if path == str(root):
+            root.mkdir(parents=False, exist_ok=False)
             (root / "research-source-claims-v2.sqlite3").write_bytes(b"foreign database")
+            token = win32security.OpenProcessToken(
+                win32api.GetCurrentProcess(), win32con.TOKEN_QUERY
+            )
+            owner = win32security.GetTokenInformation(token, win32security.TokenUser)[0]
             everyone = win32security.CreateWellKnownSid(win32security.WinWorldSid, None)
             dacl = win32security.ACL()
+            dacl.AddAccessAllowedAce(win32security.ACL_REVISION, win32con.GENERIC_ALL, owner)
             dacl.AddAccessAllowedAce(win32security.ACL_REVISION, win32con.GENERIC_WRITE, everyone)
             sd = win32security.SECURITY_DESCRIPTOR()
             sd.SetSecurityDescriptorDacl(True, dacl, False)
@@ -406,21 +412,57 @@ def test_windows_raced_claim_root_is_not_taken_over(monkeypatch):
                 | win32security.PROTECTED_DACL_SECURITY_INFORMATION,
                 sd,
             )
-            raise FileExistsError("simulated competing creator")
-        return original_mkdir(path, mode=mode, parents=parents, exist_ok=exist_ok)
+            owner_before.append(
+                win32security.ConvertSidToStringSid(
+                    win32security.GetFileSecurity(
+                        str(root), win32security.OWNER_SECURITY_INFORMATION
+                    ).GetSecurityDescriptorOwner()
+                )
+            )
+        return original_create(path, attributes)
 
-    monkeypatch.setattr(Path, "mkdir", raced_mkdir)
-    monkeypatch.setattr(guard, "_secure_new_claim_dir", lambda path: secured.append(path))
+    monkeypatch.setattr(win32file, "CreateDirectory", raced_create)
     result = selection.import_selected_once(
         _Client(), "nb", "task", [_source("a")], lambda: sent.append("bad")
     )
     assert result[1] == "guard_unavailable"
-    assert not sent and not secured
+    assert not sent and len(owner_before) == 1
     assert (root / "research-source-claims-v2.sqlite3").read_bytes() == b"foreign database"
-    acl = win32security.GetFileSecurity(
-        str(root), win32security.DACL_SECURITY_INFORMATION
-    ).GetSecurityDescriptorDacl()
-    assert acl.GetAceCount() == 1
+    acl_sd = win32security.GetFileSecurity(
+        str(root),
+        win32security.DACL_SECURITY_INFORMATION | win32security.OWNER_SECURITY_INFORMATION,
+    )
+    assert acl_sd.GetSecurityDescriptorDacl().GetAceCount() == 2
+    assert (
+        win32security.ConvertSidToStringSid(acl_sd.GetSecurityDescriptorOwner()) == owner_before[0]
+    )
+    # Only the disposable fixture is cleaned up, after proving the guard
+    # itself neither repaired nor opened a contested foreign directory.
+    (root / "research-source-claims-v2.sqlite3").unlink()
+    root.rmdir()
+
+
+def test_windows_claim_creation_never_resecures_by_path(monkeypatch):
+    import os
+
+    if os.name != "nt":
+        pytest.skip("Windows atomic CreateDirectory security only")
+    import win32security
+
+    def forbidden_post_create_acl_write(*_args):
+        pytest.fail("Post-create pathname security mutation is not permitted")
+
+    monkeypatch.setattr(win32security, "SetFileSecurity", forbidden_post_create_acl_write)
+    root = guard._claim_path(_Client(), "nb", "task").parent
+    assert root.is_dir()
+    sd = win32security.GetFileSecurity(
+        str(root),
+        win32security.OWNER_SECURITY_INFORMATION | win32security.DACL_SECURITY_INFORMATION,
+    )
+    assert sd.GetSecurityDescriptorOwner() is not None
+    assert sd.GetSecurityDescriptorDacl().GetAceCount() == 1
+    control, _revision = sd.GetSecurityDescriptorControl()
+    assert control & win32security.SE_DACL_PROTECTED
 
 
 def test_new_windows_claim_root_has_token_user_owner():

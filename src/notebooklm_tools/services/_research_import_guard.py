@@ -30,16 +30,20 @@ def _reject_links(path: Path) -> None:
             raise ValueError("Research import claim path contains a link")
 
 
-def _secure_new_claim_dir(path: Path) -> None:
-    """Restrict a newly created Windows claim root to the process owner.
+def _create_secure_claim_dir(path: Path) -> None:
+    """Create one exclusive owner-private directory, never resecure a pathname.
 
-    POSIX mkdir(mode=0700) already establishes the filesystem boundary.
-    The Windows default inherited DACL is not equivalent to mode 0700.
+    Windows CreateDirectory applies the protected descriptor atomically, so
+    neither a losing creator nor a later pathname replacement can be taken
+    over by a separate SetFileSecurity call. POSIX mkdir uses mode 0700.
     """
     if os.name != "nt":
+        path.mkdir(mode=0o700, parents=False, exist_ok=False)
         return
+    import pywintypes
     import win32api
     import win32con
+    import win32file
     import win32security
 
     token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32con.TOKEN_QUERY)
@@ -47,19 +51,19 @@ def _secure_new_claim_dir(path: Path) -> None:
     acl = win32security.ACL()
     acl.AddAccessAllowedAce(win32security.ACL_REVISION, win32con.GENERIC_ALL, owner)
     descriptor = win32security.SECURITY_DESCRIPTOR()
-    # Windows can create directories with the Administrators group as owner
-    # even when TokenUser is the process account (notably CI runners).
-    # Assign our own user as owner before the strict existing-root check;
-    # never reinterpret a different owner as trusted on reopen.
     descriptor.SetSecurityDescriptorOwner(owner, False)
     descriptor.SetSecurityDescriptorDacl(True, acl, False)
-    win32security.SetFileSecurity(
-        str(path),
-        win32security.OWNER_SECURITY_INFORMATION
-        | win32security.DACL_SECURITY_INFORMATION
-        | win32security.PROTECTED_DACL_SECURITY_INFORMATION,
-        descriptor,
+    descriptor.SetSecurityDescriptorControl(
+        win32security.SE_DACL_PROTECTED, win32security.SE_DACL_PROTECTED
     )
+    attributes = pywintypes.SECURITY_ATTRIBUTES()
+    attributes.SECURITY_DESCRIPTOR = descriptor
+    try:
+        win32file.CreateDirectory(str(path), attributes)
+    except pywintypes.error as exc:
+        if exc.winerror in (80, 183):
+            raise FileExistsError("Research claim directory already exists") from None
+        raise OSError("Unable to create protected research claim directory") from None
 
 
 def _sync_parent(path: Path) -> None:
@@ -127,11 +131,10 @@ def _claim_path(client: object, notebook_id: str, task_id: str) -> Path:
     _reject_links(storage_root)
     root = storage_root / "research-auto-import-claims"
     _reject_links(root)
-    # An existence check followed by exist_ok=True must never authorize
-    # ownership/DACL replacement: a different process could create the root
-    # between those calls. Exclusive creation proves this invocation won.
+    # Exclusive creation with final Windows owner/DACL is one operation.
+    # A pre-existing or raced root is inspected but never taken over.
     try:
-        root.mkdir(mode=0o700, parents=False, exist_ok=False)
+        _create_secure_claim_dir(root)
     except FileExistsError:
         created = False
     else:
@@ -140,8 +143,6 @@ def _claim_path(client: object, notebook_id: str, task_id: str) -> Path:
     if not root.is_dir():
         raise ValueError("Unsafe automatic import claim directory")
     if created:
-        _secure_new_claim_dir(root)
-        _reject_links(root)
         _sync_parent(storage_root)
     # The configured profile is an eligibility check, not authenticated user
     # identity. A shared notebook/task key is deliberately conservative: it
