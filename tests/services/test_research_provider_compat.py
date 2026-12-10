@@ -374,6 +374,26 @@ def test_mixed_confirmed_and_unclaimed_blocks_without_bogus_success():
     assert sent == ["ab"]
 
 
+def test_new_windows_claim_root_has_token_user_owner():
+    import os
+
+    if os.name != "nt":
+        pytest.skip("Windows owner SID semantics only")
+    import win32api
+    import win32con
+    import win32security
+
+    root = guard._claim_path(_Client(), "nb", "task").parent
+    actual = win32security.GetFileSecurity(
+        str(root), win32security.OWNER_SECURITY_INFORMATION
+    ).GetSecurityDescriptorOwner()
+    token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32con.TOKEN_QUERY)
+    expected = win32security.GetTokenInformation(token, win32security.TokenUser)[0]
+    assert win32security.ConvertSidToStringSid(actual) == win32security.ConvertSidToStringSid(
+        expected
+    )
+
+
 def test_windows_database_handle_blocks_path_replacement():
     import os
 

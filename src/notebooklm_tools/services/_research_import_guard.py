@@ -47,10 +47,17 @@ def _secure_new_claim_dir(path: Path) -> None:
     acl = win32security.ACL()
     acl.AddAccessAllowedAce(win32security.ACL_REVISION, win32con.GENERIC_ALL, owner)
     descriptor = win32security.SECURITY_DESCRIPTOR()
+    # Windows can create directories with the Administrators group as owner
+    # even when TokenUser is the process account (notably CI runners).
+    # Assign our own user as owner before the strict existing-root check;
+    # never reinterpret a different owner as trusted on reopen.
+    descriptor.SetSecurityDescriptorOwner(owner, False)
     descriptor.SetSecurityDescriptorDacl(True, acl, False)
     win32security.SetFileSecurity(
         str(path),
-        win32security.DACL_SECURITY_INFORMATION | win32security.PROTECTED_DACL_SECURITY_INFORMATION,
+        win32security.OWNER_SECURITY_INFORMATION
+        | win32security.DACL_SECURITY_INFORMATION
+        | win32security.PROTECTED_DACL_SECURITY_INFORMATION,
         descriptor,
     )
 
