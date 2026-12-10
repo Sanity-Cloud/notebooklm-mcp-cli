@@ -1,8 +1,9 @@
-"""Source-scoped durable claims for incremental manual research imports.
+"""Atomic source-scoped durable claims for incremental manual research imports.
 
-Each selected source gets an exclusive local reservation. A failed or unknown
-provider mutation permanently holds that source for read-only reconciliation.
-Older task-wide claims remain fences; no automatic conversion is assumed.
+SQLite's single BEGIN IMMEDIATE transaction reserves an entire source
+selection. Collision or failure before COMMIT rolls back all inserts; no
+filename-based cleanup is attempted. After COMMIT, any provider uncertainty
+leaves an at-most-once hold. Local storage is not a provider transaction.
 """
 
 from __future__ import annotations
@@ -10,24 +11,25 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import secrets
+import sqlite3
 import stat
 import time
+import uuid
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from ._research_import_guard import (
     _claim_path,
     _confirmed,
     _legacy_claim_paths,
-    _mark_confirmed,
     _reject_links,
     _sync_parent,
 )
 
 
 def _source_key(source: object) -> str:
-    """Prefer URL identity; reject sources without a stable provider locator."""
+    """Require a stable provider URL/ID before reserving an import."""
     if not isinstance(source, dict):
         raise ValueError("Research source must be structured")
     value = source.get("url") or source.get("id")
@@ -36,30 +38,55 @@ def _source_key(source: object) -> str:
     return value.strip().rstrip("/")
 
 
-def _release_unsubmitted_reservations(owned: list[tuple[Any, int, int]]) -> bool:
-    """Remove only files created by this attempt before provider dispatch.
+def _claim_id(notebook_id: str, task_id: str, source: object) -> str:
+    identity = json.dumps(
+        ["source-selection-v1", notebook_id, task_id, _source_key(source)],
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(identity.encode("utf-8")).hexdigest()
 
-    A matching inode prevents deleting a competing reservation after a path
-    replacement. The state is deliberately not called provider-unknown when
-    reservation acquisition fails; the provider callback has not been entered.
-    """
-    clean = True
-    for path, device, inode in reversed(owned):
-        try:
-            _reject_links(path)
-            current = path.lstat()
-            if (
-                not stat.S_ISREG(current.st_mode)
-                or current.st_nlink != 1
-                or (current.st_dev, current.st_ino) != (device, inode)
-            ):
-                clean = False
-                continue
-            path.unlink()
-            _sync_parent(path.parent)
-        except (OSError, ValueError, TypeError):
-            clean = False
-    return clean
+
+def _open_claim_store(db_path: Path) -> sqlite3.Connection:
+    """Create a private, synchronous transactional store; fail closed on links."""
+    _reject_links(db_path)
+    new = not os.path.lexists(db_path)
+    if new:
+        # SQLite otherwise uses the process umask, which may create a
+        # world-readable journal on POSIX before an ACL check can run.
+        fd = os.open(db_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        os.close(fd)
+    conn = sqlite3.connect(str(db_path), timeout=5.0, isolation_level=None)
+    try:
+        _reject_links(db_path)
+        info = db_path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise OSError("Unsafe source-claim database")
+        if os.name == "posix" and (info.st_uid != os.getuid() or info.st_mode & 0o077):
+            raise OSError("Source-claim database permissions too broad")
+        conn.execute("PRAGMA journal_mode=DELETE")
+        conn.execute("PRAGMA synchronous=FULL")
+        conn.execute("PRAGMA busy_timeout=5000")
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS claims ("
+            "claim_id TEXT PRIMARY KEY, "
+            "state TEXT NOT NULL CHECK(state IN ('pending','confirmed')), "
+            "operation_id TEXT NOT NULL, created_at INTEGER NOT NULL)"
+        )
+        if new:
+            _sync_parent(db_path.parent)
+        return conn
+    except Exception:
+        conn.close()
+        raise
+
+
+def _reserve_selection(conn: sqlite3.Connection, claim_ids: list[str], operation_id: str) -> None:
+    """Called only inside one SQLite write transaction."""
+    for claim_id in claim_ids:
+        conn.execute(
+            "INSERT INTO claims(claim_id,state,operation_id,created_at) VALUES(?, 'pending', ?, ?)",
+            (claim_id, operation_id, int(time.time())),
+        )
 
 
 def import_selected_once(
@@ -69,11 +96,11 @@ def import_selected_once(
     sources: list[dict],
     callback: Callable[[], Any],
 ) -> tuple[bool | None, str, str | None]:
-    """Reserve every selected source before the provider write.
+    """Commit all source reservations atomically before one provider attempt.
 
-    A prior overlapping claim, even an unconfirmed one, prevents a new send.
-    Disjoint selections from the same task remain independently available.
-    This is local at-most-once, not a provider-side transaction guarantee.
+    Cross-profile local claims share a key. A confirmed or pending overlap
+    blocks the whole selection without adding any new claim. Unknown provider
+    outcomes leave all reservations pending for manual reconciliation.
     """
     try:
         fence = _claim_path(client, notebook_id, task_id)
@@ -86,74 +113,65 @@ def import_selected_once(
                 if _confirmed(legacy):
                     return True, "confirmed", None
                 return None, "unconfirmed", "import_unconfirmed"
-        keys = [_source_key(source) for source in sources]
-        if not keys or len(set(keys)) != len(keys):
+        ids = [_claim_id(notebook_id, task_id, source) for source in sources]
+        if not ids or len(ids) != len(set(ids)):
             return None, "guard_unavailable", "import_selection_ambiguous"
-        paths = []
-        for key in keys:
-            identity = json.dumps(
-                ["source-selection-v1", notebook_id, task_id, key],
-                separators=(",", ":"),
-            )
-            digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()
-            paths.append(fence.parent / (digest + ".json"))
-        for path in paths:
-            if os.path.lexists(path):
-                if _confirmed(path):
+        # Read historical per-source JSON claims from the previous candidate
+        # format without deleting or converting unknown/unfinished receipts.
+        for claim_id in ids:
+            prior = fence.parent / (claim_id + ".json")
+            _reject_links(prior)
+            if os.path.lexists(prior):
+                if _confirmed(prior):
                     return True, "confirmed", None
                 return None, "unconfirmed", "import_unconfirmed"
-    except (OSError, ValueError, TypeError):
+        db_path = fence.parent / "research-source-claims-v2.sqlite3"
+        conn = _open_claim_store(db_path)
+    except (OSError, ValueError, TypeError, sqlite3.Error):
         return None, "guard_unavailable", "import_guard_unavailable"
 
-    # A multi-source reservation is not atomic at the filesystem level.
-    # Track every newly created file so an incomplete acquisition cannot
-    # permanently poison a source the provider has never seen. No cleanup is
-    # allowed once callback execution starts, since the outcome may be unknown.
-    owned: list[tuple[Any, int, int]] = []
-    nonce = secrets.token_hex(16)
-    for path in sorted(paths):
-        try:
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        except (FileExistsError, OSError):
-            clean = _release_unsubmitted_reservations(owned)
-            return (
-                None,
-                "guard_unavailable",
-                "import_reservation_conflict" if clean else "import_reservation_cleanup_failed",
-            )
-        # Own the inode from the instant O_EXCL succeeds, including if the
-        # receipt write or fsync fails before a full JSON body exists.
-        try:
-            metadata = os.fstat(fd)
-            owned.append((path, metadata.st_dev, metadata.st_ino))
-        except OSError:
-            os.close(fd)
-            _release_unsubmitted_reservations(owned)
-            return None, "guard_unavailable", "import_reservation_cleanup_failed"
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump(
-                    {"state": "pending", "timestamp": int(time.time()), "reservation_id": nonce},
-                    handle,
-                )
-                handle.flush()
-                os.fsync(handle.fileno())
-            _sync_parent(path.parent)
-        except (OSError, ValueError, TypeError):
-            clean = _release_unsubmitted_reservations(owned)
-            return (
-                None,
-                "guard_unavailable",
-                "import_reservation_write_failed" if clean else "import_reservation_cleanup_failed",
-            )
-
+    operation = uuid.uuid4().hex
     try:
-        callback()
-    except Exception:
-        return None, "unconfirmed", "import_unconfirmed"
-    for path in paths:
         try:
-            _mark_confirmed(path)
-        except OSError:
+            conn.execute("BEGIN IMMEDIATE")
+            for claim_id in ids:
+                existing = conn.execute(
+                    "SELECT state FROM claims WHERE claim_id=?", (claim_id,)
+                ).fetchone()
+                if existing is not None:
+                    conn.execute("ROLLBACK")
+                    if existing[0] == "confirmed":
+                        return True, "confirmed", None
+                    return None, "unconfirmed", "import_unconfirmed"
+            _reserve_selection(conn, ids, operation)
+            conn.execute("COMMIT")
+        except (sqlite3.Error, OSError, ValueError):
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            # COMMIT failures can have uncertain durable state; never assume
+            # a provider send occurred or clean up an unverified receipt.
+            return None, "guard_unavailable", "import_reservation_failed"
+
+        try:
+            callback()
+        except Exception:
             return None, "unconfirmed", "import_unconfirmed"
-    return True, "confirmed", None
+
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            for claim_id in ids:
+                result = conn.execute(
+                    "UPDATE claims SET state='confirmed' "
+                    "WHERE claim_id=? AND operation_id=? AND state='pending'",
+                    (claim_id, operation),
+                )
+                if result.rowcount != 1:
+                    raise sqlite3.IntegrityError("Source reservation lost")
+            conn.execute("COMMIT")
+        except (sqlite3.Error, OSError):
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            return None, "unconfirmed", "import_unconfirmed"
+        return True, "confirmed", None
+    finally:
+        conn.close()

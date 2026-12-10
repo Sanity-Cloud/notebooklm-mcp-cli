@@ -178,177 +178,133 @@ def test_parallel_same_source_cannot_trigger_two_provider_sends():
     assert sent == ["first"]
 
 
-def _claim_for(source):
-    import hashlib
-    import json
-
-    fence = guard._claim_path(_Client(), "nb", "task")
-    identity = json.dumps(
-        ["source-selection-v1", "nb", "task", source["url"]],
-        separators=(",", ":"),
-    )
-    return fence.parent / (hashlib.sha256(identity.encode()).hexdigest() + ".json")
-
-
-def test_partial_acquisition_collision_releases_only_our_first_reservation(monkeypatch):
-    import json
-    import os
+def _claim_state(source):
+    import sqlite3
 
     from notebooklm_tools.services import _research_import_selection as selection
 
-    sources = sorted([_source("a"), _source("b")], key=lambda src: _claim_for(src))
-    first, last = sources
-    collision = _claim_for(last)
-    original_open = os.open
-    intercepted = False
+    db = guard._claim_path(_Client(), "nb", "task").parent / "research-source-claims-v2.sqlite3"
+    if not db.exists():
+        return None
+    with sqlite3.connect(db) as conn:
+        row = conn.execute(
+            "SELECT state FROM claims WHERE claim_id=?",
+            (selection._claim_id("nb", "task", source),),
+        ).fetchone()
+    return row[0] if row else None
 
-    def racing_open(path, flags, mode=0o777, **kwargs):
-        nonlocal intercepted
-        if str(path) == str(collision) and flags & os.O_EXCL and not intercepted:
-            intercepted = True
-            collision.write_text(json.dumps({"state": "pending"}), encoding="utf-8")
-        return original_open(path, flags, mode, **kwargs)
 
-    monkeypatch.setattr(selection.os, "open", racing_open)
+def test_atomic_selection_overlap_never_poison_unselected_sources():
+    a, b, c = _source("a"), _source("b"), _source("c")
     sent = []
-    result = selection.import_selected_once(
-        _Client(), "nb", "task", sources, lambda: sent.append("bad")
+    assert import_selected_once(_Client(), "nb", "task", [a, b], lambda: sent.append("ab"))[0]
+    result = import_selected_once(_Client(), "nb", "task", [b, c], lambda: sent.append("bc"))
+    assert result[1] == "confirmed"
+    assert _claim_state(c) is None
+    assert import_selected_once(_Client(), "nb", "task", [c], lambda: sent.append("c"))[0]
+    assert sent == ["ab", "c"]
+
+
+def test_sqlite_mid_selection_failure_rolls_back_all_inserts(monkeypatch):
+    import sqlite3
+    import time
+
+    from notebooklm_tools.services import _research_import_selection as selection
+
+    first, second = _source("a"), _source("b")
+    real_reserve = selection._reserve_selection
+    sent = []
+
+    def inject_failure(conn, claim_ids, operation_id):
+        conn.execute(
+            "INSERT INTO claims(claim_id,state,operation_id,created_at) VALUES(?, 'pending', ?, ?)",
+            (claim_ids[0], operation_id, int(time.time())),
+        )
+        raise sqlite3.OperationalError("synthetic storage failure after first insert")
+
+    monkeypatch.setattr(selection, "_reserve_selection", inject_failure)
+    result = import_selected_once(
+        _Client(), "nb", "task", [first, second], lambda: sent.append("bad")
     )
-    assert result[1] == "guard_unavailable"
-    assert result[2] == "import_reservation_conflict"
-    assert not _claim_for(first).exists()
-    assert collision.exists()
+    assert result == (None, "guard_unavailable", "import_reservation_failed")
+    assert _claim_state(first) is None
+    assert _claim_state(second) is None
     assert sent == []
-    assert selection.import_selected_once(
-        _Client(), "nb", "task", [first], lambda: sent.append("good")
-    )[0]
+    monkeypatch.setattr(selection, "_reserve_selection", real_reserve)
+    assert import_selected_once(_Client(), "nb", "task", [first], lambda: sent.append("good"))[0]
     assert sent == ["good"]
 
 
-def test_second_reservation_oserror_cleans_first_without_provider_send(monkeypatch):
-    import os
+def test_no_pathname_unlink_is_used_on_conflict(monkeypatch):
+    from pathlib import Path
 
-    from notebooklm_tools.services import _research_import_selection as selection
+    a, b, c = _source("a"), _source("b"), _source("c")
+    assert import_selected_once(_Client(), "nb", "task", [a, b], lambda: None)[0]
 
-    sources = sorted([_source("a"), _source("b"), _source("c")], key=lambda src: _claim_for(src))
-    original_open = os.open
-    blocked = str(_claim_for(sources[1]))
+    def forbid_unlink(self, *args, **kwargs):
+        raise AssertionError("Source claims must never be deleted by pathname")
 
-    def fail_open(path, flags, mode=0o777, **kwargs):
-        if str(path) == blocked and flags & os.O_EXCL:
-            raise PermissionError("synthetic access denied")
-        return original_open(path, flags, mode, **kwargs)
-
-    monkeypatch.setattr(selection.os, "open", fail_open)
-    sent = []
-    result = selection.import_selected_once(
-        _Client(), "nb", "task", sources, lambda: sent.append("bad")
-    )
-    assert result[:2] == (None, "guard_unavailable")
-    assert not _claim_for(sources[0]).exists()
-    assert sent == []
+    monkeypatch.setattr(Path, "unlink", forbid_unlink)
+    result = import_selected_once(_Client(), "nb", "task", [b, c], lambda: None)
+    assert result[1] == "confirmed"
+    assert _claim_state(c) is None
 
 
-@pytest.mark.parametrize("failure", ["dump", "fsync", "sync_parent"])
-def test_receipt_persist_failure_cleans_before_dispatch(monkeypatch, failure):
-    from notebooklm_tools.services import _research_import_selection as selection
-
-    sources = [_source("a"), _source("b")]
-    sent = []
-    if failure == "dump":
-        real_dump = selection.json.dump
-        failed = False
-
-        def bad_dump(*args, **kwargs):
-            nonlocal failed
-            if not failed:
-                failed = True
-                raise OSError("synthetic write failure")
-            return real_dump(*args, **kwargs)
-
-        monkeypatch.setattr(selection.json, "dump", bad_dump)
-    elif failure == "fsync":
-        real_fsync = selection.os.fsync
-        failed = False
-
-        def bad_fsync(fd):
-            nonlocal failed
-            if not failed:
-                failed = True
-                raise OSError("synthetic fsync failure")
-            return real_fsync(fd)
-
-        monkeypatch.setattr(selection.os, "fsync", bad_fsync)
-    else:
-        real_sync = selection._sync_parent
-        failed = False
-
-        def bad_sync(path):
-            nonlocal failed
-            if not failed:
-                failed = True
-                raise OSError("synthetic directory fsync failure")
-            return real_sync(path)
-
-        monkeypatch.setattr(selection, "_sync_parent", bad_sync)
-    result = selection.import_selected_once(
-        _Client(), "nb", "task", sources, lambda: sent.append("bad")
-    )
-    assert result[1] == "guard_unavailable"
-    assert sent == []
-    assert all(not _claim_for(source).exists() for source in sources)
-
-
-def test_provider_callback_error_keeps_all_claims_pending():
-    sources = [_source("a"), _source("b")]
+def test_unknown_provider_result_preserves_all_selected_claims():
+    a, b = _source("a"), _source("b")
     sent = []
 
-    def failed_send():
-        sent.append("attempted")
-        raise RuntimeError("provider result unknown")
+    def bad_callback():
+        sent.append("sent")
+        raise TimeoutError("unknown provider outcome")
 
-    result = import_selected_once(_Client(), "nb", "task", sources, failed_send)
-    assert result[1] == "unconfirmed"
-    assert all(_claim_for(source).exists() for source in sources)
+    assert import_selected_once(_Client(), "nb", "task", [a, b], bad_callback)[1] == "unconfirmed"
+    assert _claim_state(a) == "pending"
+    assert _claim_state(b) == "pending"
     assert (
-        import_selected_once(_Client(), "nb", "task", sources, lambda: sent.append("retry"))[1]
+        import_selected_once(_Client(), "nb", "task", [a], lambda: sent.append("retry"))[1]
         == "unconfirmed"
     )
-    assert sent == ["attempted"]
+    assert sent == ["sent"]
 
 
-def test_cleanup_failure_is_guard_error_not_unknown_provider_write(monkeypatch):
-    import os
-
+def test_readonly_legacy_json_claim_blocks_new_sqlite_import():
     from notebooklm_tools.services import _research_import_selection as selection
 
-    sources = sorted([_source("a"), _source("b")], key=lambda source: _claim_for(source))
-    second_path = str(_claim_for(sources[1]))
-    real_open = os.open
-
-    def late_failure(path, flags, mode=0o777, **kwargs):
-        if str(path) == second_path and flags & os.O_EXCL:
-            raise PermissionError("synthetic collision")
-        return real_open(path, flags, mode, **kwargs)
-
-    monkeypatch.setattr(selection.os, "open", late_failure)
-    monkeypatch.setattr(selection, "_release_unsubmitted_reservations", lambda owned: False)
-    calls = []
-    result = selection.import_selected_once(
-        _Client(), "nb", "task", sources, lambda: calls.append("bad")
+    a = _source("a")
+    root = guard._claim_path(_Client(), "nb", "task").parent
+    old_path = root / (selection._claim_id("nb", "task", a) + ".json")
+    old_path.write_text('{"state": "pending"}', encoding="utf-8")
+    sent = []
+    assert (
+        import_selected_once(_Client(), "nb", "task", [a], lambda: sent.append("bad"))[1]
+        == "unconfirmed"
     )
-    assert result == (None, "guard_unavailable", "import_reservation_cleanup_failed")
-    assert _claim_for(sources[0]).exists()
-    assert calls == []
+    assert sent == []
 
 
-def test_simultaneous_overlapping_multi_source_requests_do_not_poison_c(monkeypatch):
+def test_store_open_failure_blocks_before_provider_mutation(monkeypatch):
+    from notebooklm_tools.services import _research_import_selection as selection
+
+    def bad_store(path):
+        raise OSError("synthetic store unavailable")
+
+    monkeypatch.setattr(selection, "_open_claim_store", bad_store)
+    sent = []
+    assert (
+        import_selected_once(_Client(), "nb", "task", [_source("a")], lambda: sent.append("bad"))[1]
+        == "guard_unavailable"
+    )
+    assert sent == []
+
+
+def test_concurrent_overlapping_multi_source_imports_never_double_send():
     from threading import Event, Thread
 
     a, b, c = _source("a"), _source("b"), _source("c")
     entered, release = Event(), Event()
     sent = []
-    outcomes = []
+    results = []
 
     def first_callback():
         sent.append("ab")
@@ -356,19 +312,22 @@ def test_simultaneous_overlapping_multi_source_requests_do_not_poison_c(monkeypa
         assert release.wait(5)
 
     worker = Thread(
-        target=lambda: outcomes.append(
+        target=lambda: results.append(
             import_selected_once(_Client(), "nb", "task", [a, b], first_callback)
         )
     )
     worker.start()
     try:
         assert entered.wait(5)
-        second = import_selected_once(_Client(), "nb", "task", [b, c], lambda: sent.append("bc"))
-        assert second[0] is None
+        overlapping = import_selected_once(
+            _Client(), "nb", "task", [b, c], lambda: sent.append("bc")
+        )
+        assert overlapping[0] is None
     finally:
         release.set()
         worker.join(5)
     assert not worker.is_alive()
-    assert outcomes[0][0] is True
+    assert results[0][0] is True
+    assert _claim_state(c) is None
     assert import_selected_once(_Client(), "nb", "task", [c], lambda: sent.append("c"))[0]
     assert sent == ["ab", "c"]
