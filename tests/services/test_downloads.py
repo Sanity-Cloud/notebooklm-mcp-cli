@@ -194,6 +194,23 @@ class TestDownloadAsync:
         assert result["path"] == "/tmp/slides.pdf"
 
     @pytest.mark.asyncio
+    async def test_invalid_single_slide_format_rejected_before_download(self, mock_client):
+        with pytest.raises(ValidationError, match="slide deck format"):
+            await download_async(
+                mock_client, "nb-1", "slide_deck", "/tmp/s.pdf", slide_deck_format="keynote"
+            )
+        mock_client.download_slide_deck.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_single_slide_pptx_format_forwarded(self, mock_client):
+        mock_client.download_slide_deck.return_value = "/tmp/s.pptx"
+        result = await download_async(
+            mock_client, "nb-1", "slide_deck", "/tmp/s.pptx", slide_deck_format="pptx"
+        )
+        assert result["path"] == "/tmp/s.pptx"
+        assert mock_client.download_slide_deck.await_args.kwargs["file_format"] == "pptx"
+
+    @pytest.mark.asyncio
     async def test_download_infographic(self, mock_client):
         result = await download_async(mock_client, "nb-1", "infographic", "/tmp/i.png")
         assert result["path"] == "/tmp/infographic.png"

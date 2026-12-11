@@ -561,6 +561,8 @@ async def download_async(
         validate_audio_extension(output_path)
     if artifact_type in INTERACTIVE_TYPES:
         validate_output_format(output_format)
+    if artifact_type == "slide_deck":
+        validate_slide_deck_format(slide_deck_format)
     if wait and wait_timeout < 0:
         raise ValidationError("wait_timeout must be greater than or equal to 0.")
     if wait and poll_interval <= 0:
