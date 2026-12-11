@@ -7,6 +7,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.2] - 2026-12-10
+
+### Fixed
+
+- CLI and MCP notebook queries now process Google's response incrementally, reducing peak memory on long queries that repeatedly send the answer and source data. Thanks to [@shamulin-hamnoi](https://github.com/shamulin-hamnoi) for contributing the streaming fix ([#444](https://github.com/jacob-bd/gemini-notebook-mcp-cli/pull/444), [#314](https://github.com/jacob-bd/gemini-notebook-mcp-cli/issues/314), [#424](https://github.com/jacob-bd/gemini-notebook-mcp-cli/issues/424)).
+
+## [0.18.1] - 2026-12-10
+
+### Fixed
+
+- `notebook_query` / `nlm notebook query` now returns an actionable prompt-length error and hint when Google rejects an oversized chat prompt (`INVALID_ARGUMENT` on queries exceeding ~3,500 chars / ~1,000 tokens), suggesting shortening the prompt or adding large context as a text source via `source_add(source_type="text")`.
+
+### Changed
+
+- Updated the bundled skill (`SKILL.md`, `references/interactive-sites-guide.md`, and `references/studio-prompting-guide.md`) with empirically verified prompt-length guidance: keep Gemini Notebook chat prompts and web-pasteable interactive site specs under **~3,500 characters** (below the ~3,800-char web chat paste cap and ~1,000-token chat RPC limit), while noting that direct `studio_create(artifact_type="site")` supports longer briefs (10,000+ chars) when needed.
+
+## [0.18.0] - 2026-12-09
+
+### SanityCloud fork integration (2026-12-09)
+
+- Integrates upstream Interactive Sites generation/download support, Deep Research
+  UUID-versus-report-token correction, CLI polling deadline/terminal status fixes,
+  HTML ERROR-log redaction and native `[cite: n]` citation compatibility.
+- **SanityCloud deviation:** automatic research imports remain blocked until
+  authenticated account and immutable research-start provenance can be verified.
+  Cookie-authenticated manual imports may use explicit selected-source claims.
+- Manual imports now reserve stable **individual source** identities, allowing
+  disjoint incremental selections while blocking overlapping, legacy task-wide
+  claims and unknown-outcome replay. This does not guarantee cross-installation
+  exactly-once behavior.
+- Real-provider citation format was reproduced using sanitized provider-shaped
+  fixtures; no live account or notebook writes were performed in this integration.
+- Source tests/reviews/merge and production deployment are separate acceptance
+  gates. Upstream PRs #439-#443 were closed unmerged after live compatibility
+  feedback; the narrower upstream v0.18.0 fixes govern compatibility.
+
 ### SanityCloud fork security hold
 
 - Explicit research task IDs no longer fall back to a different query, most recent

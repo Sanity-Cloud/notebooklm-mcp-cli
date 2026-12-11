@@ -30,6 +30,42 @@ def _reject_links(path: Path) -> None:
             raise ValueError("Research import claim path contains a link")
 
 
+def _create_secure_claim_dir(path: Path) -> None:
+    """Create one exclusive owner-private directory, never resecure a pathname.
+
+    Windows CreateDirectory applies the protected descriptor atomically, so
+    neither a losing creator nor a later pathname replacement can be taken
+    over by a separate SetFileSecurity call. POSIX mkdir uses mode 0700.
+    """
+    if os.name != "nt":
+        path.mkdir(mode=0o700, parents=False, exist_ok=False)
+        return
+    import pywintypes
+    import win32api
+    import win32con
+    import win32file
+    import win32security
+
+    token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32con.TOKEN_QUERY)
+    owner = win32security.GetTokenInformation(token, win32security.TokenUser)[0]
+    acl = win32security.ACL()
+    acl.AddAccessAllowedAce(win32security.ACL_REVISION, win32con.GENERIC_ALL, owner)
+    descriptor = win32security.SECURITY_DESCRIPTOR()
+    descriptor.SetSecurityDescriptorOwner(owner, False)
+    descriptor.SetSecurityDescriptorDacl(True, acl, False)
+    descriptor.SetSecurityDescriptorControl(
+        win32security.SE_DACL_PROTECTED, win32security.SE_DACL_PROTECTED
+    )
+    attributes = pywintypes.SECURITY_ATTRIBUTES()
+    attributes.SECURITY_DESCRIPTOR = descriptor
+    try:
+        win32file.CreateDirectory(str(path), attributes)
+    except pywintypes.error as exc:
+        if exc.winerror in (80, 183):
+            raise FileExistsError("Research claim directory already exists") from None
+        raise OSError("Unable to create protected research claim directory") from None
+
+
 def _sync_parent(path: Path) -> None:
     """Persist directory entries on POSIX; Windows needs separate power-loss QA."""
     if os.name != "posix":
@@ -42,17 +78,52 @@ def _sync_parent(path: Path) -> None:
         os.close(fd)
 
 
+_ENV_IDENTITY_COOKIE_NAMES = ("__Secure-1PSID", "__Secure-3PSID", "SID")
+
+
+def _env_auth_partition(client: object) -> str | None:
+    """Derive a stable account partition key from an env-auth client's cookies."""
+    cookies = getattr(client, "cookies", None)
+    pairs: dict[str, str] = {}
+    if isinstance(cookies, dict):
+        for k, v in cookies.items():
+            key = str(k).strip() if k is not None else ""
+            val = str(v).strip() if v is not None else ""
+            if key and val:
+                pairs[key] = val
+    elif isinstance(cookies, list):
+        for item in cookies:
+            if isinstance(item, dict):
+                raw_name = item.get("name")
+                raw_val = item.get("value")
+                key = str(raw_name).strip() if raw_name is not None else ""
+                val = str(raw_val).strip() if raw_val is not None else ""
+                if key and val:
+                    pairs[key] = val
+    if not pairs:
+        return None
+    stable = [(k, pairs[k]) for k in _ENV_IDENTITY_COOKIE_NAMES if k in pairs]
+    key_items = stable if stable else sorted(pairs.items())
+    digest = hashlib.sha256(
+        json.dumps(key_items, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    return f"env:{digest[:16]}"
+
+
 def _claim_path(client: object, notebook_id: str, task_id: str) -> Path:
     """Conservatively deduplicate notebook/task across all local profiles."""
     # The client must prove the exact account profile used to load its cookies.
     # A configured *default* profile is not proof of this client's identity.
     profile = getattr(client, "_profile_name", None)
-    if (
-        not isinstance(profile, str)
-        or not profile.strip()
-        or getattr(client, "_is_env_auth", False) is True
-    ):
-        raise ValueError("Automatic import needs a bound non-env auth profile")
+    is_env_auth = getattr(client, "_is_env_auth", False) is True
+    if is_env_auth:
+        partition = _env_auth_partition(client)
+        if not partition:
+            raise ValueError("Automatic import needs cookies on an env-auth client")
+    elif isinstance(profile, str) and profile.strip():
+        partition = profile
+    else:
+        raise ValueError("Automatic import needs a bound auth profile or env cookies")
     if not all(isinstance(v, str) and v.strip() for v in (notebook_id, task_id)):
         raise ValueError("Notebook ID and task ID must be nonempty strings")
 
@@ -60,8 +131,14 @@ def _claim_path(client: object, notebook_id: str, task_id: str) -> Path:
     _reject_links(storage_root)
     root = storage_root / "research-auto-import-claims"
     _reject_links(root)
-    created = not root.exists()
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # Exclusive creation with final Windows owner/DACL is one operation.
+    # A pre-existing or raced root is inspected but never taken over.
+    try:
+        _create_secure_claim_dir(root)
+    except FileExistsError:
+        created = False
+    else:
+        created = True
     _reject_links(root)
     if not root.is_dir():
         raise ValueError("Unsafe automatic import claim directory")
@@ -85,6 +162,10 @@ def _legacy_claim_paths(client: object, notebook_id: str, task_id: str, root: Pa
     """
     profile = getattr(client, "_profile_name", None)
     if not isinstance(profile, str) or not profile.strip():
+        # Environment-auth clients have no profile label, but the shared
+        # notebook/task fence is checked independently before any new send.
+        if getattr(client, "_is_env_auth", False) is True and _env_auth_partition(client):
+            return []
         raise ValueError("Legacy research claim has no bound profile")
     names = {profile}
     profiles_dir = root.parent / "profiles"
