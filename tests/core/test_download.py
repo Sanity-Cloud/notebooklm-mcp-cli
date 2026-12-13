@@ -1785,7 +1785,7 @@ class TestVisualHardening:
         original_replace = os.replace
 
         def fail_second_promotion(source, target):
-            if (Path(target) == second and str(source).endswith(".part")):
+            if Path(target) == second and str(source).endswith(".part"):
                 raise PermissionError("injected second-page publication failure")
             return original_replace(source, target)
 
@@ -1799,9 +1799,7 @@ class TestVisualHardening:
         assert sorted(p.name for p in folder.iterdir()) == ["page_01.png", "page_02.png"]
 
     @pytest.mark.parametrize("fail_at", [1, 2])
-    async def test_partial_backup_copy_failure_removes_all_backup_data(
-        self, tmp_path, fail_at
-    ):
+    async def test_partial_backup_copy_failure_removes_all_backup_data(self, tmp_path, fail_at):
         import shutil
         from unittest.mock import patch
 
@@ -1891,9 +1889,7 @@ class TestVisualHardening:
         def handle(request: httpx.Request) -> httpx.Response:
             contacted.append(request.url.host)
             if request.url.host == "lh3.googleusercontent.com":
-                return httpx.Response(
-                    302, headers={"location": "http://127.0.0.1:9999/private"}
-                )
+                return httpx.Response(302, headers={"location": "http://127.0.0.1:9999/private"})
             raise AssertionError("Redirect must be blocked before HTTP transport")
 
         def new_httpx_client(**kwargs):
@@ -1911,7 +1907,6 @@ class TestVisualHardening:
             )
         assert contacted == ["lh3.googleusercontent.com"]
         assert not dest.exists()
-
 
     async def test_page_manifest_hashes_and_header_mismatch(self, tmp_path):
         import hashlib
@@ -1981,9 +1976,7 @@ class TestVisualHardening:
             patch("notebooklm_tools.core.download.httpx.AsyncClient", build_mock_http),
             pytest.raises(ArtifactDownloadError) as captured,
         ):
-            await mixin._download_url(
-                url, str(target), validate_visual_redirects=True
-            )
+            await mixin._download_url(url, str(target), validate_visual_redirects=True)
         error = captured.value
         shown = "".join(traceback.format_exception(type(error), error, error.__traceback__))
         assert secret not in shown

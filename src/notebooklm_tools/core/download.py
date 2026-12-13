@@ -76,8 +76,7 @@ def _image_header_dimensions(path: Path) -> tuple[int | None, int | None]:
         and len(raw) >= 33
         and raw[8:12] == (13).to_bytes(4, "big")
         and raw[12:16] == b"IHDR"
-        and (zlib.crc32(raw[12:29]) & 0xFFFFFFFF)
-        == int.from_bytes(raw[29:33], "big")
+        and (zlib.crc32(raw[12:29]) & 0xFFFFFFFF) == int.from_bytes(raw[29:33], "big")
     ):
         width = int.from_bytes(raw[16:20], "big")
         height = int.from_bytes(raw[20:24], "big")
@@ -103,12 +102,12 @@ def _image_header_dimensions(path: Path) -> tuple[int | None, int | None]:
                 continue
             if position + 2 > len(raw):
                 break
-            length = int.from_bytes(raw[position:position + 2], "big")
+            length = int.from_bytes(raw[position : position + 2], "big")
             if length < 2 or position + length > len(raw):
                 break
             if marker in sof_markers and length >= 7:
-                height = int.from_bytes(raw[position + 3:position + 5], "big")
-                width = int.from_bytes(raw[position + 5:position + 7], "big")
+                height = int.from_bytes(raw[position + 3 : position + 5], "big")
+                width = int.from_bytes(raw[position + 5 : position + 7], "big")
                 return (width, height) if width > 0 and height > 0 else (None, None)
             position += length
     return None, None
@@ -470,14 +469,16 @@ class DownloadMixin(BaseClient):
             status = f" status={code}" if isinstance(code, int) else ""
             host = urlparse(url).hostname or "unknown"
             raise ArtifactDownloadError(
-                "file", details=f"HTTP error downloading from host {host}: {type(e).__name__}{status}"
+                "file",
+                details=f"HTTP error downloading from host {host}: {type(e).__name__}{status}",
             ) from None
         except Exception as e:
             # Clean up temp file on failure
             if temp_file.exists():
                 temp_file.unlink()
             raise ArtifactDownloadError(
-                "file", details=f"Failed to download from host {urlparse(url).hostname}: {type(e).__name__}"
+                "file",
+                details=f"Failed to download from host {urlparse(url).hostname}: {type(e).__name__}",
             ) from None
         finally:
             # Also covers cancellation/Ctrl-C, which skip the except blocks above.

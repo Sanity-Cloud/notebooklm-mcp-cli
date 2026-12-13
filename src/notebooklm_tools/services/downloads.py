@@ -1033,9 +1033,7 @@ async def download_all(
                         # directly inside that staged artifact directory.
                         staged_files = result.get("files")
                         if not isinstance(staged_files, list) or not staged_files:
-                            raise ServiceError(
-                                "Visual export returned no published image files."
-                            )
+                            raise ServiceError("Visual export returned no published image files.")
                         relocated_by_source: dict[str, str] = {}
                         for original_file in staged_files:
                             if not isinstance(original_file, str):
@@ -1052,16 +1050,11 @@ async def download_all(
                                 raise ServiceError(
                                     "Visual export returned an image outside staging."
                                 )
-                            relocated_by_source[original_file] = str(
-                                final_path / source_file.name
-                            )
+                            relocated_by_source[original_file] = str(final_path / source_file.name)
                         if len(relocated_by_source) != len(staged_files):
-                            raise ServiceError(
-                                "Visual export returned duplicated image paths."
-                            )
+                            raise ServiceError("Visual export returned duplicated image paths.")
                         relocated_files = [
-                            relocated_by_source[original_file]
-                            for original_file in staged_files
+                            relocated_by_source[original_file] for original_file in staged_files
                         ]
                         staged_pages = result.get("pages")
                         if staged_pages is not None:

@@ -814,9 +814,7 @@ class TestDownloadAll:
                 "artifact_id": "comic-v1",
             }
         )
-        result = await download_all(
-            bulk_client, "nb-1", str(tmp_path), comic_format="png"
-        )
+        result = await download_all(bulk_client, "nb-1", str(tmp_path), comic_format="png")
         assert result["notebook_id"] == "nb-1"
         assert result["downloaded"] == 1
         assert result["failed"] == 0
