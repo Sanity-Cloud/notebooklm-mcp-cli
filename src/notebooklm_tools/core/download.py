@@ -3,12 +3,15 @@
 
 import asyncio
 import csv
+import hashlib
 import html as html_module
 import json
 import os
 import re
+import shutil
 import uuid
-from collections.abc import Callable
+import zlib
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -28,6 +31,127 @@ from .errors import (
 )
 from .studio import render_interactive_report_markdown
 from .utils import is_mind_map_json
+
+_IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".webp"})
+_IMAGE_FORMATS = frozenset({"png", "jpg"})
+_GOOGLE_IMAGE_TRANSFORM_HOSTS = frozenset({"lh3.googleusercontent.com", "lh3.google.com"})
+_VISUAL_PAGE_DOWNLOAD_CONCURRENCY = 4
+
+# Visual metadata is remote-controlled input to a long-lived process. Keep
+# its CDN policy narrower than other download classes, and enforce it at every
+# HTTP redirect hop via the async HTTPX request hook below.
+_VISUAL_IMAGE_HOSTS = frozenset({"lh3.googleusercontent.com", "lh3.google.com"})
+
+
+def _validate_visual_image_url(url: str) -> None:
+    try:
+        parsed = urlparse(url)
+        allowed = (
+            parsed.scheme.lower() == "https"
+            and (parsed.hostname or "").lower() in _VISUAL_IMAGE_HOSTS
+            and parsed.username is None
+            and parsed.password is None
+            and parsed.port in (None, 443)
+        )
+    except ValueError:
+        allowed = False
+    if not allowed:
+        raise ValueError("Visual image download requires an approved HTTPS CDN host.")
+
+
+def _image_header_dimensions(path: Path) -> tuple[int | None, int | None]:
+    """Read PNG/JPEG header dimensions, without trusting remote page metadata.
+
+    This is a bounded header check, not full image decoding or authenticity
+    verification. Missing/truncated headers are reported as unknown.
+    """
+    try:
+        with path.open("rb") as stream:
+            raw = stream.read(256 * 1024)
+    except OSError:
+        return None, None
+
+    if (
+        raw.startswith(bytes((137, 80, 78, 71, 13, 10, 26, 10)))
+        and len(raw) >= 33
+        and raw[8:12] == (13).to_bytes(4, "big")
+        and raw[12:16] == b"IHDR"
+        and (zlib.crc32(raw[12:29]) & 0xFFFFFFFF)
+        == int.from_bytes(raw[29:33], "big")
+    ):
+        width = int.from_bytes(raw[16:20], "big")
+        height = int.from_bytes(raw[20:24], "big")
+        if 0 < width <= 65535 and 0 < height <= 65535:
+            return width, height
+
+    if raw.startswith(bytes((255, 216))):
+        position = 2
+        sof_markers = {0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF}
+        while position + 4 <= len(raw):
+            if raw[position] != 0xFF:
+                position += 1
+                continue
+            while position < len(raw) and raw[position] == 0xFF:
+                position += 1
+            if position >= len(raw):
+                break
+            marker = raw[position]
+            position += 1
+            if marker in (0xD9, 0xDA):
+                break
+            if marker in (0x01, 0xD0, 0xD1, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6, 0xD7):
+                continue
+            if position + 2 > len(raw):
+                break
+            length = int.from_bytes(raw[position:position + 2], "big")
+            if length < 2 or position + length > len(raw):
+                break
+            if marker in sof_markers and length >= 7:
+                height = int.from_bytes(raw[position + 3:position + 5], "big")
+                width = int.from_bytes(raw[position + 5:position + 7], "big")
+                return (width, height) if width > 0 and height > 0 else (None, None)
+            position += length
+    return None, None
+
+
+def _format_google_image_url(url: str, image_format: str = "png") -> str:
+    """Apply Google image CDN format suffix when requesting JPEG from lh3 hosts."""
+    fmt = image_format.lower()
+    if fmt not in _IMAGE_FORMATS:
+        raise ValueError(f"Unsupported image format '{image_format}'. Use 'png' or 'jpg'.")
+    if fmt == "png":
+        return url
+
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if host not in _GOOGLE_IMAGE_TRANSFORM_HOSTS:
+        return url
+
+    path = parsed.path
+    slash_idx = path.rfind("/")
+    last_segment = path[slash_idx + 1 :] if slash_idx >= 0 else path
+    if "=" in last_segment:
+        prefix, params = last_segment.rsplit("=", 1)
+        tokens = [tok for tok in params.split("-") if tok]
+        if "rj" in tokens:
+            return url
+        new_last = f"{prefix}={params}-rj" if params else f"{prefix}=rj"
+    else:
+        new_last = f"{last_segment}=rj"
+
+    new_path = f"{path[: slash_idx + 1]}{new_last}" if slash_idx >= 0 else new_last
+    return parsed._replace(path=new_path).geturl()
+
+
+def _detect_image_extension(header: bytes) -> str | None:
+    """Return canonical image extension from magic bytes, or None if not an image."""
+    if header.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".png"
+    if header.startswith(b"\xff\xd8\xff"):
+        return ".jpg"
+    if len(header) >= 12 and header[:4] == b"RIFF" and header[8:12] == b"WEBP":
+        return ".webp"
+    return None
 
 
 def _create_download_temp_path(output_file: Path) -> Path:
@@ -196,6 +320,8 @@ class DownloadMixin(BaseClient):
         output_path: str,
         progress_callback: Callable[[int, int], None] | None = None,
         chunk_size: int = 65536,
+        *,
+        validate_visual_redirects: bool = False,
     ) -> str:
         """Download content from a URL to a local file with streaming support.
 
@@ -258,10 +384,23 @@ class DownloadMixin(BaseClient):
         timeout = httpx.Timeout(connect=10.0, read=30.0, write=30.0, pool=30.0)
         temp_file = _create_download_temp_path(output_file)
 
+        async def _validate_redirect(request: httpx.Request) -> None:
+            # HTTPX invokes async request hooks before the initial request and
+            # every redirected request. Never copy a signed URL into log output.
+            _validate_visual_image_url(str(request.url))
+
+        if validate_visual_redirects:
+            _validate_visual_image_url(url)
+        hooks = {"request": [_validate_redirect]} if validate_visual_redirects else {}
+
         try:
             async with (
                 httpx.AsyncClient(
-                    cookies=cookies, headers=headers, follow_redirects=True, timeout=timeout
+                    cookies=cookies,
+                    headers=headers,
+                    follow_redirects=True,
+                    timeout=timeout,
+                    event_hooks=hooks or None,
                 ) as client,
                 client.stream("GET", url) as response,
             ):
@@ -321,19 +460,25 @@ class DownloadMixin(BaseClient):
         except AuthenticationError:
             raise
         except httpx.HTTPError as e:
-            # Clean up temp file on failure
+            # A signed CDN URL may appear in HTTPX's exception message.
+            # Preserve error class/status but suppress potentially secret
+            # request paths, query strings and the chained exception text.
             if temp_file.exists():
                 temp_file.unlink()
+            http_response = getattr(e, "response", None)
+            code = getattr(http_response, "status_code", None)
+            status = f" status={code}" if isinstance(code, int) else ""
+            host = urlparse(url).hostname or "unknown"
             raise ArtifactDownloadError(
-                "file", details=f"HTTP error downloading from {url[:50]}...: {e}"
-            ) from e
+                "file", details=f"HTTP error downloading from host {host}: {type(e).__name__}{status}"
+            ) from None
         except Exception as e:
             # Clean up temp file on failure
             if temp_file.exists():
                 temp_file.unlink()
             raise ArtifactDownloadError(
-                "file", details=f"Failed to download from {url[:50]}...: {str(e)}"
-            ) from e
+                "file", details=f"Failed to download from host {urlparse(url).hostname}: {type(e).__name__}"
+            ) from None
         finally:
             # Also covers cancellation/Ctrl-C, which skip the except blocks above.
             temp_file.unlink(missing_ok=True)
@@ -699,6 +844,367 @@ class DownloadMixin(BaseClient):
         except (IndexError, TypeError, AttributeError) as e:
             raise ArtifactParseError("infographic", details=str(e)) from e
 
+    def _select_slide_deck_target(
+        self,
+        notebook_id: str,
+        artifact_id: str | None = None,
+    ) -> list[Any]:
+        """Select a completed slide deck artifact payload."""
+        artifacts = self._list_raw(notebook_id)
+        decks = [
+            a
+            for a in artifacts
+            if isinstance(a, list) and len(a) > 5 and a[2] == self.STUDIO_TYPE_SLIDE_DECK
+        ]
+
+        if artifact_id:
+            target = next((a for a in decks if a[0] == artifact_id), None)
+            if target is None:
+                raise ArtifactNotReadyError("slide_deck", artifact_id)
+            if target[4] == 4:
+                raise ArtifactDownloadError("slide_deck", details="generation failed")
+            if target[4] != 3:
+                raise ArtifactNotReadyError("slide_deck", artifact_id)
+            return target
+
+        completed = [a for a in decks if a[4] == 3]
+        if completed:
+            return completed[0]
+        if any(a[4] == 4 for a in decks):
+            raise ArtifactDownloadError("slide_deck", details="generation failed")
+        raise ArtifactNotReadyError("slide_deck")
+
+    def _select_comic_target(
+        self,
+        notebook_id: str,
+        artifact_id: str | None = None,
+    ) -> list[Any]:
+        """Select a completed comic artifact payload."""
+        artifacts = self._list_raw(notebook_id)
+        comics = [
+            a
+            for a in artifacts
+            if isinstance(a, list) and len(a) > 5 and a[2] == self.STUDIO_TYPE_COMIC
+        ]
+
+        if artifact_id:
+            target = next((a for a in comics if a[0] == artifact_id), None)
+            if target is None:
+                raise ArtifactNotReadyError("comic", artifact_id)
+            if target[4] == 4:
+                raise ArtifactDownloadError("comic", details="generation failed")
+            if target[4] != 3:
+                raise ArtifactNotReadyError("comic", artifact_id)
+            return target
+
+        completed = [a for a in comics if a[4] == 3]
+        if completed:
+            return completed[0]
+        if any(a[4] == 4 for a in comics):
+            raise ArtifactDownloadError("comic", details="generation failed")
+        raise ArtifactNotReadyError("comic")
+
+    @staticmethod
+    def _extract_visual_pages(payload: Any, artifact_type: str) -> list[dict[str, Any]]:
+        """Extract per-page image metadata from a comic ([38]) or slide deck ([16]) payload.
+
+        Both layouts store pages at ``payload[2]`` as:
+          ``[[[image_url, width, height], caption, panel_or_slide_text], ...]``
+        """
+        if not isinstance(payload, list) or len(payload) <= 2 or not isinstance(payload[2], list):
+            raise ArtifactParseError(artifact_type, details="No page images found in metadata")
+
+        raw_pages = payload[2]
+        if not raw_pages:
+            raise ArtifactParseError(artifact_type, details="No page images found in metadata")
+
+        pages: list[dict[str, Any]] = []
+        for idx, entry in enumerate(raw_pages, start=1):
+            if not isinstance(entry, list) or not entry:
+                raise ArtifactParseError(
+                    artifact_type, details=f"Invalid page {idx} metadata structure"
+                )
+            media = entry[0]
+            if (
+                not isinstance(media, list)
+                or not media
+                or not isinstance(media[0], str)
+                or not media[0].startswith("http")
+            ):
+                raise ArtifactParseError(
+                    artifact_type, details=f"No image URL found for page {idx}"
+                )
+            width = media[1] if len(media) > 1 and isinstance(media[1], int) else None
+            height = media[2] if len(media) > 2 and isinstance(media[2], int) else None
+            caption = entry[1] if len(entry) > 1 and isinstance(entry[1], str) else None
+            text = entry[2] if len(entry) > 2 and isinstance(entry[2], str) else None
+            pages.append(
+                {
+                    "page": idx,
+                    "url": media[0],
+                    "width": width,
+                    "height": height,
+                    "caption": caption,
+                    "text": text,
+                }
+            )
+        return pages
+
+    async def _download_visual_pages(
+        self,
+        artifact_type: str,
+        label: str,
+        all_pages: list[dict[str, Any]],
+        output_path: str,
+        pages: Sequence[int] | None = None,
+        progress_callback: Callable[[int, int], None] | None = None,
+        image_format: str = "png",
+        *,
+        notebook_id: str | None = None,
+        artifact_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Download full-resolution page/slide images with bounded provenance."""
+        fmt = image_format.lower()
+        if fmt not in _IMAGE_FORMATS:
+            raise ValueError(f"Unsupported image format '{image_format}'. Use 'png' or 'jpg'.")
+
+        total = len(all_pages)
+        if pages is not None:
+            selected: list[dict[str, Any]] = []
+            seen: set[int] = set()
+            for page_num in pages:
+                if (
+                    not isinstance(page_num, int)
+                    or isinstance(page_num, bool)
+                    or page_num < 1
+                    or page_num > total
+                ):
+                    raise ValueError(f"Requested {label} {page_num} is out of range (1-{total}).")
+                if page_num not in seen:
+                    seen.add(page_num)
+                    selected.append(all_pages[page_num - 1])
+            if not selected:
+                raise ValueError(f"At least one {label} number must be requested.")
+        else:
+            selected = all_pages
+
+        # Reject untrusted links before allocating files, even for a page
+        # selection that happens to point at a single image.
+        for item in selected:
+            _validate_visual_image_url(item["url"])
+
+        output_file = Path(output_path)
+        suffix = output_file.suffix.lower()
+        is_image_file_target = suffix in _IMAGE_EXTENSIONS
+        if is_image_file_target and len(selected) == 1:
+            expected_suffixes = {".png"} if fmt == "png" else {".jpg", ".jpeg"}
+            if suffix not in expected_suffixes:
+                raise ValueError(
+                    f"Output filename extension {suffix!r} does not match requested {fmt} image format."
+                )
+        pad = max(2, len(str(total)))
+
+        if is_image_file_target and len(selected) == 1:
+            dest_dir = output_file.parent
+            primary_path = output_file
+            single_file_mode = True
+        elif is_image_file_target:
+            dest_dir = output_file.parent
+            primary_path = output_file.parent
+            single_file_mode = False
+        else:
+            dest_dir = output_file
+            primary_path = output_file
+            single_file_mode = False
+
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        staged_paths: list[Path] = []
+        semaphore = asyncio.Semaphore(_VISUAL_PAGE_DOWNLOAD_CONCURRENCY)
+        page_progress: dict[int, tuple[int, int]] = {}
+
+        async def _fetch_one(item: dict[str, Any]) -> tuple[Path, Path, dict[str, Any]]:
+            page_num = item["page"]
+            staged = dest_dir / f".nlm-{label}-{page_num}.{uuid.uuid4().hex}.part"
+            staged_paths.append(staged)
+            download_url = _format_google_image_url(item["url"], fmt)
+
+            page_cb: Callable[[int, int], None] | None = None
+            if progress_callback is not None:
+
+                def _page_progress(current: int, total_bytes: int, _pnum: int = page_num) -> None:
+                    page_progress[_pnum] = (current, total_bytes)
+                    sum_current = sum(c for c, _ in page_progress.values())
+                    totals = [t for _, t in page_progress.values()]
+                    sum_total = (
+                        sum(totals) if len(page_progress) == len(selected) and all(totals) else 0
+                    )
+                    progress_callback(sum_current, sum_total)
+
+                page_cb = _page_progress
+
+            async with semaphore:
+                await self._download_url(
+                    download_url, str(staged), page_cb, validate_visual_redirects=True
+                )
+
+            with open(staged, "rb") as f:
+                magic = f.read(12)
+            detected_ext = _detect_image_extension(magic)
+            if detected_ext is None:
+                raise ArtifactDownloadError(
+                    artifact_type,
+                    details=f"Downloaded {label} {page_num} is not an image.",
+                )
+            valid_magic = {".png"} if fmt == "png" else {".jpg"}
+            if detected_ext not in valid_magic:
+                raise ArtifactDownloadError(
+                    artifact_type,
+                    details=f"Downloaded {label} {page_num} bytes do not match requested {fmt} format.",
+                )
+
+            if progress_callback is not None:
+                size = staged.stat().st_size
+                page_progress[page_num] = (size, size)
+                sum_current = sum(c for c, _ in page_progress.values())
+                totals = [t for _, t in page_progress.values()]
+                sum_total = (
+                    sum(totals) if len(page_progress) == len(selected) and all(totals) else 0
+                )
+                progress_callback(sum_current, sum_total)
+
+            if single_file_mode:
+                final_target = output_file
+            elif is_image_file_target:
+                final_target = (
+                    dest_dir / f"{output_file.stem}_{label}_{page_num:0{pad}d}{detected_ext}"
+                )
+            else:
+                final_target = dest_dir / f"{label}_{page_num:0{pad}d}{detected_ext}"
+
+            digest = hashlib.sha256()
+            with staged.open("rb") as stream:
+                for block in iter(lambda: stream.read(1024 * 1024), b""):
+                    digest.update(block)
+            header_width, header_height = _image_header_dimensions(staged)
+            enriched_item = {
+                **item,
+                "image_sha256": digest.hexdigest(),
+                "image_byte_size": staged.stat().st_size,
+                "detected_format": fmt,
+                "source_host": (urlparse(item["url"]).hostname or "").lower(),
+                "header_width": header_width,
+                "header_height": header_height,
+                "resolution_mismatch": (
+                    (header_width, header_height) != (item["width"], item["height"])
+                    if header_width is not None
+                    and header_height is not None
+                    and item["width"] is not None
+                    and item["height"] is not None
+                    else None
+                ),
+            }
+            return (staged, final_target, enriched_item)
+
+        # Keep ownership of every concurrent fetch through failure and
+        # cancellation. asyncio.gather alone leaves its sibling tasks alive.
+        tasks = [asyncio.create_task(_fetch_one(item)) for item in selected]
+        backups: dict[Path, Path] = {}
+        published: list[Path] = []
+        rollback_failed = False
+        try:
+            try:
+                staged_items = list(await asyncio.gather(*tasks))
+            except BaseException:
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                raise
+
+            # Stage backups for every existing output before replacing *any*
+            # page, allowing rollback on normal Windows promotion failures.
+            for _, final_target, _ in staged_items:
+                if final_target.is_symlink():
+                    raise ArtifactDownloadError(
+                        artifact_type, details="Refusing to replace a symbolic link."
+                    )
+                if final_target.exists():
+                    if not final_target.is_file():
+                        raise ArtifactDownloadError(
+                            artifact_type, details="Output target is not a regular file."
+                        )
+                    backup = dest_dir / f".nlm-backup-{uuid.uuid4().hex}.bak"
+                    shutil.copy2(final_target, backup)
+                    backups[final_target] = backup
+
+            saved_files: list[str] = []
+            page_records: list[dict[str, Any]] = []
+            try:
+                for staged, final_target, item in staged_items:
+                    os.replace(staged, final_target)
+                    published.append(final_target)
+                    final_str = str(final_target)
+                    saved_files.append(final_str)
+                    page_records.append(
+                        {
+                            "page": item["page"],
+                            "path": final_str,
+                            "width": item["width"],
+                            "height": item["height"],
+                            "caption": item["caption"],
+                            "text": item["text"],
+                            "image_sha256": item["image_sha256"],
+                            "image_byte_size": item["image_byte_size"],
+                            "detected_format": item["detected_format"],
+                            "source_host": item["source_host"],
+                            "header_width": item["header_width"],
+                            "header_height": item["header_height"],
+                            "resolution_mismatch": item["resolution_mismatch"],
+                        }
+                    )
+            except BaseException as primary_error:
+                # Undo every successful promotion in reverse order; retain
+                # recovery backups if Windows refuses a restoration.
+                failures: list[str] = []
+                for target in reversed(published):
+                    try:
+                        previous_backup = backups.get(target)
+                        if previous_backup is not None:
+                            os.replace(previous_backup, target)
+                        else:
+                            target.unlink(missing_ok=True)
+                    except OSError:
+                        failures.append(target.name)
+                if failures:
+                    rollback_failed = True
+                    raise ArtifactDownloadError(
+                        artifact_type,
+                        details=(
+                            "Page publication failed and rollback is incomplete; "
+                            "recovery backups were retained."
+                        ),
+                    ) from primary_error
+                raise
+        finally:
+            # Sibling cancellation was awaited above, so no task may recreate
+            # a staging file after this cleanup.
+            for staged in staged_paths:
+                staged.unlink(missing_ok=True)
+            if not rollback_failed:
+                for backup in backups.values():
+                    backup.unlink(missing_ok=True)
+
+        return {
+            "path": str(primary_path),
+            "files": saved_files,
+            "page_count": total,
+            "pages": page_records,
+            # The page records contain no signed URLs or private notebook text
+            # beyond the caption/script already provided by the original API.
+            "provenance_schema": "notebooklm.visual-pages.v1",
+            "notebook_id": notebook_id,
+            "artifact_id": artifact_id,
+        }
+
     async def download_slide_deck(
         self,
         notebook_id: str,
@@ -719,25 +1225,7 @@ class DownloadMixin(BaseClient):
         Returns:
             The output path.
         """
-        artifacts = self._list_raw(notebook_id)
-
-        # Filter for completed slide decks (Type 8, Status 3)
-        candidates = []
-        for a in artifacts:
-            if isinstance(a, list) and len(a) > 5:  # noqa: SIM102
-                if a[2] == self.STUDIO_TYPE_SLIDE_DECK and a[4] == 3:
-                    candidates.append(a)
-
-        if not candidates:
-            raise ArtifactNotReadyError("slide_deck")
-
-        target = None
-        if artifact_id:
-            target = next((a for a in candidates if a[0] == artifact_id), None)
-            if not target:
-                raise ArtifactNotReadyError("slide_deck", artifact_id)
-        else:
-            target = candidates[0]
+        target = self._select_slide_deck_target(notebook_id, artifact_id)
 
         # Extract URL from target[16]: index 3 = PDF, index 4 = PPTX
         try:
@@ -762,6 +1250,31 @@ class DownloadMixin(BaseClient):
 
         except (IndexError, TypeError, AttributeError) as e:
             raise ArtifactParseError("slide_deck", details=str(e)) from e
+
+    async def download_slide_deck_images(
+        self,
+        notebook_id: str,
+        output_path: str,
+        artifact_id: str | None = None,
+        pages: Sequence[int] | None = None,
+        progress_callback: Callable[[int, int], None] | None = None,
+        image_format: str = "png",
+    ) -> dict[str, Any]:
+        """Download Slide Deck slides directly as full-resolution PNG or JPG images."""
+        target = self._select_slide_deck_target(notebook_id, artifact_id)
+        payload = target[16] if len(target) > 16 else None
+        all_pages = self._extract_visual_pages(payload, "slide_deck")
+        return await self._download_visual_pages(
+            "slide_deck",
+            "slide",
+            all_pages,
+            output_path,
+            pages=pages,
+            progress_callback=progress_callback,
+            image_format=image_format,
+            notebook_id=notebook_id,
+            artifact_id=target[0] if isinstance(target[0], str) else None,
+        )
 
     async def download_comic(
         self,
@@ -790,29 +1303,7 @@ class DownloadMixin(BaseClient):
             ArtifactDownloadError: Generation failed, or the body is not a PDF.
             ArtifactParseError: The PDF URL is missing from the payload.
         """
-        artifacts = self._list_raw(notebook_id)
-        comics = [
-            a
-            for a in artifacts
-            if isinstance(a, list) and len(a) > 5 and a[2] == self.STUDIO_TYPE_COMIC
-        ]
-
-        if artifact_id:
-            target = next((a for a in comics if a[0] == artifact_id), None)
-            if target is None:
-                raise ArtifactNotReadyError("comic", artifact_id)
-            if target[4] == 4:
-                raise ArtifactDownloadError("comic", details="generation failed")
-            if target[4] != 3:
-                raise ArtifactNotReadyError("comic", artifact_id)
-        else:
-            completed = [a for a in comics if a[4] == 3]
-            if completed:
-                target = completed[0]
-            elif any(a[4] == 4 for a in comics):
-                raise ArtifactDownloadError("comic", details="generation failed")
-            else:
-                raise ArtifactNotReadyError("comic")
+        target = self._select_comic_target(notebook_id, artifact_id)
 
         try:
             payload = target[38] if len(target) > 38 else None
@@ -840,6 +1331,31 @@ class DownloadMixin(BaseClient):
             staged.unlink(missing_ok=True)
 
         return str(output_file)
+
+    async def download_comic_images(
+        self,
+        notebook_id: str,
+        output_path: str,
+        artifact_id: str | None = None,
+        pages: Sequence[int] | None = None,
+        progress_callback: Callable[[int, int], None] | None = None,
+        image_format: str = "png",
+    ) -> dict[str, Any]:
+        """Download Comic pages directly as full-resolution PNG or JPG images."""
+        target = self._select_comic_target(notebook_id, artifact_id)
+        payload = target[38] if len(target) > 38 else None
+        all_pages = self._extract_visual_pages(payload, "comic")
+        return await self._download_visual_pages(
+            "comic",
+            "page",
+            all_pages,
+            output_path,
+            pages=pages,
+            progress_callback=progress_callback,
+            image_format=image_format,
+            notebook_id=notebook_id,
+            artifact_id=target[0] if isinstance(target[0], str) else None,
+        )
 
     # =========================================================================
     # Text Artifact Downloads (Report, Mind Map, Data Table)
