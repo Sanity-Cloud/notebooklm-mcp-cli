@@ -9,7 +9,7 @@ import time
 from collections.abc import Callable, Sequence
 from contextlib import nullcontext
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, NotRequired, cast
 
 from ..core.client import NotebookLMClient
 from ..core.errors import ArtifactDownloadError, ArtifactNotReadyError, ClientAuthenticationError
@@ -82,6 +82,13 @@ class PageDownloadItem(TypedDict):
     height: int | None
     caption: str | None
     text: str | None
+    image_sha256: NotRequired[str]
+    image_byte_size: NotRequired[int]
+    detected_format: NotRequired[str]
+    source_host: NotRequired[str]
+    header_width: NotRequired[int | None]
+    header_height: NotRequired[int | None]
+    resolution_mismatch: NotRequired[bool | None]
 
 
 class _DownloadResultBase(TypedDict):
@@ -97,6 +104,9 @@ class DownloadResult(_DownloadResultBase, total=False):
     files: list[str]
     page_count: int
     pages: list[PageDownloadItem]
+    provenance_schema: str
+    notebook_id: str | None
+    artifact_id: str | None
 
 
 class DownloadAllItem(TypedDict):
@@ -108,6 +118,10 @@ class DownloadAllItem(TypedDict):
     path: str
     success: bool
     error: str | None
+    provenance_schema: NotRequired[str]
+    files: NotRequired[list[str]]
+    page_count: NotRequired[int]
+    pages: NotRequired[list[PageDownloadItem]]
 
 
 class SkippedArtifact(TypedDict):
@@ -547,6 +561,12 @@ async def _download_once_async(
             result["page_count"] = saved["page_count"]
         if "pages" in saved:
             result["pages"] = saved["pages"]
+        if "provenance_schema" in saved:
+            result["provenance_schema"] = saved["provenance_schema"]
+        if "notebook_id" in saved:
+            result["notebook_id"] = saved["notebook_id"]
+        if "artifact_id" in saved:
+            result["artifact_id"] = saved["artifact_id"]
         return result
 
     if not saved:
@@ -1004,6 +1024,62 @@ async def download_all(
                             "Download returned an output outside its staging directory."
                         )
                     final_path = notebook_dir / published_source.name
+                    relocated_files: list[str] | None = None
+                    relocated_pages: list[PageDownloadItem] | None = None
+                    if is_dir_artifact:
+                        # The temporary directory is renamed into place on
+                        # successful publication. Rewrite provenance *before*
+                        # the move, and validate every declared page remains
+                        # directly inside that staged artifact directory.
+                        staged_files = result.get("files")
+                        if not isinstance(staged_files, list) or not staged_files:
+                            raise ServiceError(
+                                "Visual export returned no published image files."
+                            )
+                        relocated_by_source: dict[str, str] = {}
+                        for original_file in staged_files:
+                            if not isinstance(original_file, str):
+                                raise ServiceError(
+                                    "Visual export returned an invalid staged file path."
+                                )
+                            source_file = Path(original_file)
+                            if (
+                                not source_file.is_absolute()
+                                or source_file.is_symlink()
+                                or not source_file.is_file()
+                                or source_file.resolve(strict=True).parent != published_source
+                            ):
+                                raise ServiceError(
+                                    "Visual export returned an image outside staging."
+                                )
+                            relocated_by_source[original_file] = str(
+                                final_path / source_file.name
+                            )
+                        if len(relocated_by_source) != len(staged_files):
+                            raise ServiceError(
+                                "Visual export returned duplicated image paths."
+                            )
+                        relocated_files = [
+                            relocated_by_source[original_file]
+                            for original_file in staged_files
+                        ]
+                        staged_pages = result.get("pages")
+                        if staged_pages is not None:
+                            if not isinstance(staged_pages, list):
+                                raise ServiceError("Visual page metadata is invalid.")
+                            relocated_pages = []
+                            for staged_page in staged_pages:
+                                original_page_path = staged_page.get("path")
+                                if original_page_path not in relocated_by_source:
+                                    raise ServiceError(
+                                        "Visual page metadata points outside staging."
+                                    )
+                                relocated_pages.append(
+                                    {
+                                        **staged_page,
+                                        "path": relocated_by_source[original_page_path],
+                                    }
+                                )
                     # Publish only if no other writer has claimed this actual name.
                     try:
                         if is_dir_artifact:
@@ -1028,16 +1104,30 @@ async def download_all(
                         raise
                     used_names.add(final_path.name.lower())
                     result["path"] = str(final_path)
-            items.append(
-                {
-                    "artifact_id": artifact_id,
-                    "artifact_type": artifact_type,
-                    "title": title,
-                    "path": result["path"],
-                    "success": True,
-                    "error": None,
-                }
-            )
+                    if relocated_files is not None:
+                        result["files"] = relocated_files
+                    if relocated_pages is not None:
+                        result["pages"] = relocated_pages
+            outcome: DownloadAllItem = {
+                "artifact_id": artifact_id,
+                "artifact_type": artifact_type,
+                "title": title,
+                "path": result["path"],
+                "success": True,
+                "error": None,
+            }
+            # Bulk results already bind notebook_id at the top level and
+            # artifact_id in each item. Preserve per-page QA data as well
+            # when the image exporter provided it.
+            if is_dir_artifact and "provenance_schema" in result:
+                outcome["provenance_schema"] = result["provenance_schema"]
+                if "files" in result:
+                    outcome["files"] = result["files"]
+                if "page_count" in result:
+                    outcome["page_count"] = result["page_count"]
+                if "pages" in result:
+                    outcome["pages"] = result["pages"]
+            items.append(outcome)
         except ServiceError as e:
             items.append(
                 {

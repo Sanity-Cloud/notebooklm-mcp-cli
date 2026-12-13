@@ -236,6 +236,9 @@ def test_download_artifact_forwards_comic_png_and_pages():
         "path": "/tmp/comic_pages",
         "files": ["/tmp/comic_pages/page_02.png"],
         "page_count": 5,
+        "provenance_schema": "notebooklm.visual-pages.v1",
+        "notebook_id": "nb-1",
+        "artifact_id": "comic-v1",
         "pages": [
             {
                 "page": 2,
@@ -243,6 +246,9 @@ def test_download_artifact_forwards_comic_png_and_pages():
                 "width": 2688,
                 "height": 1512,
                 "caption": "p2",
+                "image_sha256": "e" * 64,
+                "image_byte_size": 123,
+                "source_host": "lh3.googleusercontent.com",
             }
         ],
     }
@@ -265,6 +271,10 @@ def test_download_artifact_forwards_comic_png_and_pages():
     assert result["status"] == "success"
     assert result["files"] == ["/tmp/comic_pages/page_02.png"]
     assert result["page_count"] == 5
+    assert result["provenance_schema"] == "notebooklm.visual-pages.v1"
+    assert result["notebook_id"] == "nb-1"
+    assert result["artifact_id"] == "comic-v1"
+    assert result["pages"][0]["image_sha256"] == "e" * 64
     download_async.assert_awaited_once_with(
         mock_client,
         "nb-1",

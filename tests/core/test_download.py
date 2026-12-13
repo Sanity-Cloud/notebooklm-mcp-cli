@@ -1798,6 +1798,50 @@ class TestVisualHardening:
         assert second.read_bytes() == b"prior-page-two"
         assert sorted(p.name for p in folder.iterdir()) == ["page_01.png", "page_02.png"]
 
+    @pytest.mark.parametrize("fail_at", [1, 2])
+    async def test_partial_backup_copy_failure_removes_all_backup_data(
+        self, tmp_path, fail_at
+    ):
+        import shutil
+        from unittest.mock import patch
+
+        mixin = _comic_mixin([_comic_raw_with_pages(page_count=2)])
+        mixin._download_url = AsyncMock(side_effect=_write_png)
+        folder = tmp_path / "images"
+        folder.mkdir()
+        first, second = folder / "page_01.png", folder / "page_02.png"
+        first.write_bytes(b"previous-first-private-sentinel")
+        second.write_bytes(b"previous-second-private-sentinel")
+        original_copy = shutil.copy2
+        attempts = 0
+
+        def fail_copy(source, target, *args, **kwargs):
+            nonlocal attempts
+            attempts += 1
+            if attempts == fail_at:
+                Path(target).write_bytes(b"private-partial-backup-sentinel")
+                raise OSError("injected partial backup-copy failure")
+            return original_copy(source, target, *args, **kwargs)
+
+        with (
+            patch(
+                "notebooklm_tools.core.download.shutil.copy2",
+                side_effect=fail_copy,
+            ),
+            patch("notebooklm_tools.core.download.os.replace") as promote,
+            pytest.raises(OSError, match="partial backup-copy"),
+        ):
+            await mixin.download_comic_images("nb-1", str(folder))
+
+        assert attempts == fail_at
+        promote.assert_not_called()
+        assert first.read_bytes() == b"previous-first-private-sentinel"
+        assert second.read_bytes() == b"previous-second-private-sentinel"
+        assert sorted(p.name for p in folder.iterdir()) == [
+            "page_01.png",
+            "page_02.png",
+        ]
+
     async def test_failed_page_cancels_siblings_before_cleanup(self, tmp_path):
         import asyncio
 

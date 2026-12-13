@@ -1109,6 +1109,7 @@ class DownloadMixin(BaseClient):
         # cancellation. asyncio.gather alone leaves its sibling tasks alive.
         tasks = [asyncio.create_task(_fetch_one(item)) for item in selected]
         backups: dict[Path, Path] = {}
+        allocated_backups: list[Path] = []
         published: list[Path] = []
         rollback_failed = False
         try:
@@ -1133,6 +1134,9 @@ class DownloadMixin(BaseClient):
                             artifact_type, details="Output target is not a regular file."
                         )
                     backup = dest_dir / f".nlm-backup-{uuid.uuid4().hex}.bak"
+                    # Track before copying: copy2() may create a partial backup
+                    # and then raise, leaving prior-file content exposed.
+                    allocated_backups.append(backup)
                     shutil.copy2(final_target, backup)
                     backups[final_target] = backup
 
@@ -1190,7 +1194,7 @@ class DownloadMixin(BaseClient):
             for staged in staged_paths:
                 staged.unlink(missing_ok=True)
             if not rollback_failed:
-                for backup in backups.values():
+                for backup in allocated_backups:
                     backup.unlink(missing_ok=True)
 
         return {

@@ -211,6 +211,50 @@ class TestDownloadAsync:
         assert mock_client.download_slide_deck.await_args.kwargs["file_format"] == "pptx"
 
     @pytest.mark.asyncio
+    async def test_visual_provenance_survives_public_service_contract(self, mock_client):
+        page = {
+            "page": 2,
+            "path": "/tmp/visual/page_02.png",
+            "width": 2688,
+            "height": 1512,
+            "caption": "synthetic-page",
+            "text": "synthetic-script",
+            "image_sha256": "e" * 64,
+            "image_byte_size": 123,
+            "detected_format": "png",
+            "source_host": "lh3.googleusercontent.com",
+            "header_width": 2688,
+            "header_height": 1512,
+            "resolution_mismatch": False,
+        }
+        mock_client.download_comic_images = AsyncMock(
+            return_value={
+                "path": "/tmp/visual",
+                "files": [page["path"]],
+                "page_count": 5,
+                "pages": [page],
+                "provenance_schema": "notebooklm.visual-pages.v1",
+                "notebook_id": "nb-1",
+                "artifact_id": "comic-v1",
+            }
+        )
+        result = await download_async(
+            mock_client,
+            "nb-1",
+            "comic",
+            "/tmp/visual",
+            artifact_id="comic-v1",
+            comic_format="png",
+            pages=[2],
+        )
+        assert result["artifact_type"] == "comic"
+        assert result["notebook_id"] == "nb-1"
+        assert result["artifact_id"] == "comic-v1"
+        assert result["provenance_schema"] == "notebooklm.visual-pages.v1"
+        assert result["pages"] == [page]
+        mock_client.download_comic_images.assert_awaited_once()
+
+    @pytest.mark.asyncio
     async def test_download_infographic(self, mock_client):
         result = await download_async(mock_client, "nb-1", "infographic", "/tmp/i.png")
         assert result["path"] == "/tmp/infographic.png"
@@ -740,6 +784,96 @@ class TestDownloadAll:
         result = await download_all(bulk_client, "nb-1", str(tmp_path), slide_deck_format="pptx")
 
         assert result["items"][0]["path"].endswith("Deck.pptx")
+
+    @pytest.mark.asyncio
+    async def test_bulk_visual_result_keeps_page_provenance(
+        self, bulk_client, monkeypatch, tmp_path
+    ):
+        _patch_lookups(
+            monkeypatch,
+            [_artifact(artifact_id="comic-v1", type="comic", title="Pages")],
+        )
+        page = {
+            "page": 1,
+            "path": str(tmp_path / "My Notebook" / "Pages" / "page_01.png"),
+            "width": 2688,
+            "height": 1512,
+            "caption": "synthetic-caption",
+            "text": "synthetic-script",
+            "image_sha256": "f" * 64,
+            "image_byte_size": 23,
+        }
+        bulk_client.download_comic_images = AsyncMock(
+            return_value={
+                "path": str(tmp_path / "My Notebook" / "Pages"),
+                "files": [page["path"]],
+                "page_count": 1,
+                "pages": [page],
+                "provenance_schema": "notebooklm.visual-pages.v1",
+                "notebook_id": "nb-1",
+                "artifact_id": "comic-v1",
+            }
+        )
+        result = await download_all(
+            bulk_client, "nb-1", str(tmp_path), comic_format="png"
+        )
+        assert result["notebook_id"] == "nb-1"
+        assert result["downloaded"] == 1
+        assert result["failed"] == 0
+        item = result["items"][0]
+        assert item["artifact_id"] == "comic-v1"
+        assert item["provenance_schema"] == "notebooklm.visual-pages.v1"
+        assert item["page_count"] == 1
+        assert item["pages"][0]["image_sha256"] == "f" * 64
+
+    @pytest.mark.asyncio
+    async def test_bulk_skip_existing_visual_provenance_paths_are_published(
+        self, bulk_client, monkeypatch, tmp_path
+    ):
+        _patch_lookups(
+            monkeypatch,
+            [_artifact(artifact_id="comic-v2", type="comic", title="Pages")],
+        )
+
+        async def download_visual(notebook_id, output_path, artifact_id=None, **kwargs):
+            staged_dir = Path(output_path)
+            staged_dir.mkdir(parents=True)
+            staged_file = staged_dir / "page_01.png"
+            staged_file.write_bytes(b"synthetic-image-only")
+            return {
+                "path": str(staged_dir),
+                "files": [str(staged_file)],
+                "page_count": 1,
+                "pages": [
+                    {
+                        "page": 1,
+                        "path": str(staged_file),
+                        "width": 2688,
+                        "height": 1512,
+                        "caption": None,
+                        "text": None,
+                        "image_sha256": "f" * 64,
+                        "image_byte_size": staged_file.stat().st_size,
+                    }
+                ],
+                "provenance_schema": "notebooklm.visual-pages.v1",
+                "notebook_id": notebook_id,
+                "artifact_id": artifact_id,
+            }
+
+        bulk_client.download_comic_images = AsyncMock(side_effect=download_visual)
+        result = await download_all(
+            bulk_client, "nb-1", str(tmp_path), comic_format="png", skip_existing=True
+        )
+        assert result["downloaded"] == 1
+        assert result["failed"] == 0
+        outcome = result["items"][0]
+        final_root = Path(outcome["path"])
+        expected_file = final_root / "page_01.png"
+        assert expected_file.is_file()
+        assert outcome["files"] == [str(expected_file)]
+        assert outcome["pages"][0]["path"] == str(expected_file)
+        assert outcome["pages"][0]["image_sha256"] == "f" * 64
 
     @pytest.mark.asyncio
     async def test_invalid_slide_format_raises(self, bulk_client, tmp_path):
