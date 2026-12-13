@@ -6,10 +6,10 @@ import os
 import re
 import tempfile
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Callable, Sequence
 from contextlib import nullcontext
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, NotRequired, cast
 
 from ..core.client import NotebookLMClient
 from ..core.errors import ArtifactDownloadError, ArtifactNotReadyError, ClientAuthenticationError
@@ -37,6 +37,9 @@ VALID_ARTIFACT_TYPES = (
 )
 
 VALID_OUTPUT_FORMATS = ("json", "markdown", "html")
+VALID_SLIDE_DECK_FORMATS = ("pdf", "pptx", "png", "jpg")
+VALID_COMIC_FORMATS = ("pdf", "png", "jpg")
+IMAGE_PAGE_FORMATS = ("png", "jpg")
 
 # Types that support async streaming downloads with progress callbacks
 STREAMING_TYPES = ("audio", "video", "slide_deck", "infographic", "comic")
@@ -70,11 +73,40 @@ FORMAT_EXTENSIONS = {
 }
 
 
-class DownloadResult(TypedDict):
-    """Result of a download operation."""
+class PageDownloadItem(TypedDict):
+    """Metadata for one downloaded page/slide image."""
+
+    page: int
+    path: str
+    width: int | None
+    height: int | None
+    caption: str | None
+    text: str | None
+    image_sha256: NotRequired[str]
+    image_byte_size: NotRequired[int]
+    detected_format: NotRequired[str]
+    source_host: NotRequired[str]
+    header_width: NotRequired[int | None]
+    header_height: NotRequired[int | None]
+    resolution_mismatch: NotRequired[bool | None]
+
+
+class _DownloadResultBase(TypedDict):
+    """Required fields for a download result."""
 
     artifact_type: str
     path: str
+
+
+class DownloadResult(_DownloadResultBase, total=False):
+    """Result of a download operation."""
+
+    files: list[str]
+    page_count: int
+    pages: list[PageDownloadItem]
+    provenance_schema: str
+    notebook_id: str | None
+    artifact_id: str | None
 
 
 class DownloadAllItem(TypedDict):
@@ -86,6 +118,10 @@ class DownloadAllItem(TypedDict):
     path: str
     success: bool
     error: str | None
+    provenance_schema: NotRequired[str]
+    files: NotRequired[list[str]]
+    page_count: NotRequired[int]
+    pages: NotRequired[list[PageDownloadItem]]
 
 
 class SkippedArtifact(TypedDict):
@@ -437,10 +473,12 @@ async def _download_once_async(
     output_format: str,
     progress_callback: Callable[[int, int], None] | None,
     slide_deck_format: str,
+    comic_format: str = "pdf",
+    pages: list[int] | None = None,
 ) -> DownloadResult:
     """Attempt one artifact download without readiness polling."""
     try:
-        saved_path = await _dispatch_async(
+        saved = await _dispatch_async(
             client,
             notebook_id,
             artifact_type,
@@ -449,9 +487,13 @@ async def _download_once_async(
             output_format,
             progress_callback,
             slide_deck_format=slide_deck_format,
+            comic_format=comic_format,
+            pages=pages,
         )
     except (ValidationError, ServiceError):
         raise
+    except ValueError as e:
+        raise ValidationError(str(e)) from e
     except ClientAuthenticationError as e:
         raise ServiceError(
             f"Failed to download {artifact_type}: {e}",
@@ -500,7 +542,34 @@ async def _download_once_async(
             user_message=f"Download failed for {artifact_type}.",
         ) from e
 
-    if not saved_path:
+    if isinstance(saved, dict):
+        saved_path = saved.get("path")
+        if not saved_path:
+            raise ServiceError(
+                f"Download returned no path for {artifact_type}",
+                user_message=f"{artifact_type} is not ready or does not exist.",
+                hint="Retry shortly if the artifact was just created.",
+                debug_code="artifact_not_ready",
+            )
+        result: DownloadResult = {
+            "artifact_type": artifact_type,
+            "path": saved_path,
+        }
+        if "files" in saved:
+            result["files"] = saved["files"]
+        if "page_count" in saved:
+            result["page_count"] = saved["page_count"]
+        if "pages" in saved:
+            result["pages"] = saved["pages"]
+        if "provenance_schema" in saved:
+            result["provenance_schema"] = saved["provenance_schema"]
+        if "notebook_id" in saved:
+            result["notebook_id"] = saved["notebook_id"]
+        if "artifact_id" in saved:
+            result["artifact_id"] = saved["artifact_id"]
+        return result
+
+    if not saved:
         raise ServiceError(
             f"Download returned no path for {artifact_type}",
             user_message=f"{artifact_type} is not ready or does not exist.",
@@ -508,7 +577,7 @@ async def _download_once_async(
             debug_code="artifact_not_ready",
         )
 
-    return {"artifact_type": artifact_type, "path": saved_path}
+    return {"artifact_type": artifact_type, "path": saved}
 
 
 async def download_async(
@@ -520,6 +589,8 @@ async def download_async(
     output_format: str = "json",
     progress_callback: Callable[[int, int], None] | None = None,
     slide_deck_format: str = "pdf",
+    comic_format: str = "pdf",
+    pages: Sequence[int] | str | None = None,
     *,
     enforce_root: bool = False,
     wait: bool = False,
@@ -528,24 +599,28 @@ async def download_async(
 ) -> DownloadResult:
     """Download a streaming artifact asynchronously.
 
-    For: audio, video, slide_deck, infographic, quiz, flashcards.
+    For: audio, video, slide_deck, infographic, comic, quiz, flashcards.
 
     Args:
         client: Authenticated NotebookLM client
         notebook_id: Notebook UUID
         artifact_type: Type of artifact
-        output_path: Path to save file
+        output_path: Path to save file (or directory when downloading PNG pages)
         artifact_id: Specific artifact ID (optional)
         output_format: For quiz/flashcards: json|markdown|html
         progress_callback: Called with (current, total) for progress tracking
-        slide_deck_format: For slide_deck only: "pdf" (default) or "pptx"
+        slide_deck_format: For slide_deck only: "pdf" (default), "pptx", "png", or "jpg"
+        comic_format: For comic only: "pdf" (default), "png", or "jpg"
+        pages: Optional 1-based page/slide numbers (e.g. [2, 4] or "2,4-5")
+            when downloading a comic or slide_deck as png or jpg
         wait: Poll while the artifact download is still propagating
         wait_timeout: Service polling budget when ``wait`` is enabled; internal
             CDN retries and the file transfer can extend total wall time
         poll_interval: Seconds between readiness checks
 
     Returns:
-        DownloadResult with artifact_type and path
+        DownloadResult with artifact_type and path (plus files, page_count,
+        and pages metadata for PNG page downloads)
 
     Raises:
         ValidationError: If artifact_type, output_format, or polling options are invalid
@@ -557,12 +632,28 @@ async def download_async(
         # Write to the path containment actually approved, not the raw string.
         output_path = safe_path
 
+    slide_deck_format = slide_deck_format.lower()
+    comic_format = comic_format.lower()
+
     if artifact_type == "audio":
         validate_audio_extension(output_path)
     if artifact_type in INTERACTIVE_TYPES:
         validate_output_format(output_format)
     if artifact_type == "slide_deck":
         validate_slide_deck_format(slide_deck_format)
+    if artifact_type == "comic":
+        validate_comic_format(comic_format)
+
+    # Reject inapplicable page selectors before potentially expensive parsing.
+    if pages is not None:
+        is_image_pages = (artifact_type == "comic" and comic_format in IMAGE_PAGE_FORMATS) or (
+            artifact_type == "slide_deck" and slide_deck_format in IMAGE_PAGE_FORMATS
+        )
+        if not is_image_pages:
+            raise ValidationError(
+                "pages is only supported when downloading a comic or slide_deck with format='png' or 'jpg'."
+            )
+    parsed_pages = parse_page_selection(pages)
     if wait and wait_timeout < 0:
         raise ValidationError("wait_timeout must be greater than or equal to 0.")
     if wait and poll_interval <= 0:
@@ -580,6 +671,8 @@ async def download_async(
                 output_format,
                 progress_callback,
                 slide_deck_format,
+                comic_format=comic_format,
+                pages=parsed_pages,
             )
         except ServiceError as e:
             if not wait or e.debug_code != "artifact_not_ready":
@@ -624,10 +717,107 @@ def sanitize_filename(name: str, fallback: str = "untitled", max_length: int = 8
 
 def validate_slide_deck_format(slide_deck_format: str) -> None:
     """Validate slide deck file format. Raises ValidationError if invalid."""
-    if slide_deck_format not in ("pdf", "pptx"):
+    if slide_deck_format not in VALID_SLIDE_DECK_FORMATS:
         raise ValidationError(
-            f"Invalid slide deck format '{slide_deck_format}'. Valid formats: pdf, pptx",
+            f"Invalid slide deck format '{slide_deck_format}'. "
+            f"Valid formats: {', '.join(VALID_SLIDE_DECK_FORMATS)}",
         )
+
+
+def validate_comic_format(comic_format: str) -> None:
+    """Validate comic file format. Raises ValidationError if invalid."""
+    if comic_format not in VALID_COMIC_FORMATS:
+        raise ValidationError(
+            f"Invalid comic format '{comic_format}'. Valid formats: {', '.join(VALID_COMIC_FORMATS)}",
+        )
+
+
+# A tool argument such as "1-1000000000" must not allocate millions of
+# integers before the service can validate the artifact's actual page count.
+# Cap lexical size, range span and materialized selection independently.
+MAX_PAGE_SELECTION_INPUT_CHARS = 4096
+MAX_PAGE_SELECTION_TOKENS = 500
+MAX_SELECTED_PAGES = 500
+MAX_PAGE_NUMBER = 10000
+MAX_PAGE_DIGITS = len(str(MAX_PAGE_NUMBER))
+
+
+def parse_page_selection(pages: Sequence[int] | str | None) -> list[int] | None:
+    """Parse 1-based page selections with bounded work and stable deduplication."""
+    if pages is None:
+        return None
+
+    parsed: list[int] = []
+    seen: set[int] = set()
+
+    def _add(num: int) -> None:
+        if num < 1 or num > MAX_PAGE_NUMBER:
+            raise ValidationError(
+                f"Page number must be between 1 and {MAX_PAGE_NUMBER} (got {num})."
+            )
+        if num not in seen:
+            if len(parsed) >= MAX_SELECTED_PAGES:
+                raise ValidationError(f"At most {MAX_SELECTED_PAGES} pages may be selected.")
+            seen.add(num)
+            parsed.append(num)
+
+    def _positive_int(raw: str) -> int:
+        if not raw or len(raw) > MAX_PAGE_DIGITS or not raw.isascii() or not raw.isdigit():
+            raise ValidationError(f"Invalid page number: {raw[:32]!r}.")
+        number = int(raw)
+        if number < 1 or number > MAX_PAGE_NUMBER:
+            raise ValidationError(
+                f"Page number must be between 1 and {MAX_PAGE_NUMBER} (got {number})."
+            )
+        return number
+
+    if isinstance(pages, str):
+        raw = pages.strip()
+        if not raw:
+            raise ValidationError("pages cannot be empty.")
+        if len(raw) > MAX_PAGE_SELECTION_INPUT_CHARS:
+            raise ValidationError("pages specification is too long.")
+        tokens = raw.split(",")
+        if len(tokens) > MAX_PAGE_SELECTION_TOKENS:
+            raise ValidationError("pages specification contains too many selections.")
+        for part in tokens:
+            token = part.strip()
+            if not token:
+                raise ValidationError("Invalid pages specification: empty token.")
+            if "-" in token:
+                bounds = token.split("-")
+                if len(bounds) != 2:
+                    raise ValidationError(
+                        f"Invalid page range {token[:32]!r}. Use positive integers like '2-4'."
+                    )
+                start = _positive_int(bounds[0].strip())
+                end = _positive_int(bounds[1].strip())
+                if end < start:
+                    raise ValidationError("Range start must be less than or equal to end.")
+                if end - start + 1 > MAX_SELECTED_PAGES:
+                    raise ValidationError(f"At most {MAX_SELECTED_PAGES} pages may be selected.")
+                for number in range(start, end + 1):
+                    _add(number)
+            else:
+                _add(_positive_int(token))
+    else:
+        if not isinstance(pages, Sequence):
+            raise ValidationError("pages must be a string or a finite list of page numbers.")
+        if len(pages) > MAX_PAGE_SELECTION_TOKENS:
+            raise ValidationError("pages list contains too many selections.")
+        for item in pages:
+            if isinstance(item, bool):
+                raise ValidationError(f"Invalid page number: {item!r}.")
+            if isinstance(item, int):
+                _add(item)
+            elif isinstance(item, str):
+                _add(_positive_int(item.strip()))
+            else:
+                raise ValidationError(f"Invalid page number: {item!r}.")
+
+    if not parsed:
+        raise ValidationError("At least one page number must be provided.")
+    return parsed
 
 
 async def download_all(
@@ -637,6 +827,7 @@ async def download_all(
     artifact_types: Sequence[str] | None = None,
     output_format: str = "json",
     slide_deck_format: str = "pdf",
+    comic_format: str = "pdf",
     skip_existing: bool = False,
     progress_factory: Callable[[str, str], Callable[[int, int], None] | None] | None = None,
     notebook_dir_name: str | None = None,
@@ -656,7 +847,8 @@ async def download_all(
         output_dir: Base directory; the per-notebook directory is created inside
         artifact_types: Restrict to these types (default: all valid types)
         output_format: For quiz/flashcards: json|markdown|html
-        slide_deck_format: For slide decks: pdf (default) or pptx
+        slide_deck_format: For slide decks: pdf (default), pptx, or png
+        comic_format: For comics: pdf (default) or png
         skip_existing: Skip artifacts whose target file already exists,
             making repeated runs incremental
         progress_factory: Called with (artifact_type, filename) before each
@@ -673,7 +865,10 @@ async def download_all(
     for artifact_type in requested:
         validate_artifact_type(artifact_type)
     validate_output_format(output_format)
+    slide_deck_format = slide_deck_format.lower()
+    comic_format = comic_format.lower()
     validate_slide_deck_format(slide_deck_format)
+    validate_comic_format(comic_format)
 
     try:
         notebook_title = get_notebook(client, notebook_id).get("title") or notebook_id
@@ -732,6 +927,9 @@ async def download_all(
             )
             continue
 
+        is_dir_artifact = (
+            artifact_type == "slide_deck" and slide_deck_format in IMAGE_PAGE_FORMATS
+        ) or (artifact_type == "comic" and comic_format in IMAGE_PAGE_FORMATS)
         download_filename = artifact.get("download_filename")
         if artifact_type in ("data_table_xlsx", "file", "site") and isinstance(
             download_filename, str
@@ -750,6 +948,10 @@ async def download_all(
                 stem = filename
                 ext = get_default_extension(artifact_type, output_format)
                 filename = f"{stem}.{ext}"
+        elif is_dir_artifact:
+            ext = ""
+            stem = sanitize_filename(title, fallback=artifact_type)
+            filename = stem
         elif artifact_type == "slide_deck":
             ext = slide_deck_format
             stem = sanitize_filename(title, fallback=artifact_type)
@@ -760,12 +962,18 @@ async def download_all(
             filename = f"{stem}.{ext}"
         counter = 2
         while filename.lower() in used_names:
-            filename = f"{stem}_{counter}.{ext}"
+            filename = f"{stem}_{counter}" if is_dir_artifact else f"{stem}_{counter}.{ext}"
             counter += 1
         used_names.add(filename.lower())
         output_path = str(notebook_dir / filename)
 
-        if skip_existing and (notebook_dir / filename).exists():
+        existing_target = notebook_dir / filename
+        already_exists = (
+            existing_target.is_dir() and any(existing_target.iterdir())
+            if is_dir_artifact
+            else existing_target.exists()
+        )
+        if skip_existing and already_exists:
             skipped.append(
                 {
                     "artifact_id": artifact_id,
@@ -797,51 +1005,122 @@ async def download_all(
                     output_format=output_format,
                     progress_callback=progress_callback,
                     slide_deck_format=slide_deck_format,
+                    comic_format=comic_format,
                 )
                 if staging_dir:
                     # A viewer download may rewrite the requested .md/.bin
-                    # output path to .pdf. Publish the file actually created,
+                    # output path to .pdf. Publish the file/dir actually created,
                     # never a guessed path or anything outside our staging dir.
                     staged = Path(result["path"])
                     staging_root = Path(staging_dir).resolve(strict=True)
                     if not staged.is_absolute() or staged.is_symlink():
                         raise ServiceError("Download returned an unsafe staged output path.")
                     published_source = staged.resolve(strict=True)
-                    if not published_source.is_file() or published_source.parent != staging_root:
+                    valid_source = (
+                        published_source.is_dir() if is_dir_artifact else published_source.is_file()
+                    )
+                    if not valid_source or published_source.parent != staging_root:
                         raise ServiceError(
                             "Download returned an output outside its staging directory."
                         )
                     final_path = notebook_dir / published_source.name
+                    relocated_files: list[str] | None = None
+                    relocated_pages: list[PageDownloadItem] | None = None
+                    if is_dir_artifact:
+                        # The temporary directory is renamed into place on
+                        # successful publication. Rewrite provenance *before*
+                        # the move, and validate every declared page remains
+                        # directly inside that staged artifact directory.
+                        staged_files = result.get("files")
+                        if not isinstance(staged_files, list) or not staged_files:
+                            raise ServiceError("Visual export returned no published image files.")
+                        relocated_by_source: dict[str, str] = {}
+                        for original_file in staged_files:
+                            if not isinstance(original_file, str):
+                                raise ServiceError(
+                                    "Visual export returned an invalid staged file path."
+                                )
+                            source_file = Path(original_file)
+                            if (
+                                not source_file.is_absolute()
+                                or source_file.is_symlink()
+                                or not source_file.is_file()
+                                or source_file.resolve(strict=True).parent != published_source
+                            ):
+                                raise ServiceError(
+                                    "Visual export returned an image outside staging."
+                                )
+                            relocated_by_source[original_file] = str(final_path / source_file.name)
+                        if len(relocated_by_source) != len(staged_files):
+                            raise ServiceError("Visual export returned duplicated image paths.")
+                        relocated_files = [
+                            relocated_by_source[original_file] for original_file in staged_files
+                        ]
+                        staged_pages = result.get("pages")
+                        if staged_pages is not None:
+                            if not isinstance(staged_pages, list):
+                                raise ServiceError("Visual page metadata is invalid.")
+                            relocated_pages = []
+                            for staged_page in staged_pages:
+                                original_page_path = staged_page.get("path")
+                                if original_page_path not in relocated_by_source:
+                                    raise ServiceError(
+                                        "Visual page metadata points outside staging."
+                                    )
+                                relocated_pages.append(
+                                    {
+                                        **staged_page,
+                                        "path": relocated_by_source[original_page_path],
+                                    }
+                                )
                     # Publish only if no other writer has claimed this actual name.
-                    # Windows rename refuses an existing destination; POSIX link
-                    # provides the equivalent atomic no-replace operation.
                     try:
-                        if os.name == "nt":
+                        if is_dir_artifact:
+                            if os.path.lexists(final_path):
+                                raise FileExistsError(final_path)
+                            os.rename(published_source, final_path)
+                        elif os.name == "nt":
                             os.rename(published_source, final_path)
                         else:
                             os.link(published_source, final_path)
-                    except FileExistsError:
-                        skipped.append(
-                            {
-                                "artifact_id": artifact_id,
-                                "artifact_type": artifact_type,
-                                "title": title,
-                                "reason": "already downloaded",
-                            }
-                        )
-                        continue
+                    except (FileExistsError, OSError) as exc:
+                        if isinstance(exc, FileExistsError) or os.path.lexists(final_path):
+                            skipped.append(
+                                {
+                                    "artifact_id": artifact_id,
+                                    "artifact_type": artifact_type,
+                                    "title": title,
+                                    "reason": "already downloaded",
+                                }
+                            )
+                            continue
+                        raise
                     used_names.add(final_path.name.lower())
                     result["path"] = str(final_path)
-            items.append(
-                {
-                    "artifact_id": artifact_id,
-                    "artifact_type": artifact_type,
-                    "title": title,
-                    "path": result["path"],
-                    "success": True,
-                    "error": None,
-                }
-            )
+                    if relocated_files is not None:
+                        result["files"] = relocated_files
+                    if relocated_pages is not None:
+                        result["pages"] = relocated_pages
+            outcome: DownloadAllItem = {
+                "artifact_id": artifact_id,
+                "artifact_type": artifact_type,
+                "title": title,
+                "path": result["path"],
+                "success": True,
+                "error": None,
+            }
+            # Bulk results already bind notebook_id at the top level and
+            # artifact_id in each item. Preserve per-page QA data as well
+            # when the image exporter provided it.
+            if is_dir_artifact and "provenance_schema" in result:
+                outcome["provenance_schema"] = result["provenance_schema"]
+                if "files" in result:
+                    outcome["files"] = result["files"]
+                if "page_count" in result:
+                    outcome["page_count"] = result["page_count"]
+                if "pages" in result:
+                    outcome["pages"] = result["pages"]
+            items.append(outcome)
         except ServiceError as e:
             items.append(
                 {
@@ -884,6 +1163,7 @@ async def download_all_notebooks(
     artifact_types: Sequence[str] | None = None,
     output_format: str = "json",
     slide_deck_format: str = "pdf",
+    comic_format: str = "pdf",
     skip_existing: bool = False,
     progress_factory: Callable[[str, str], Callable[[int, int], None] | None] | None = None,
     on_notebook: Callable[[int, int, str], None] | None = None,
@@ -902,7 +1182,8 @@ async def download_all_notebooks(
         output_dir: Base directory for the per-notebook directories
         artifact_types: Restrict to these types (default: all valid types)
         output_format: For quiz/flashcards: json|markdown|html
-        slide_deck_format: For slide decks: pdf (default) or pptx
+        slide_deck_format: For slide decks: pdf (default), pptx, or png
+        comic_format: For comics: pdf (default) or png
         skip_existing: Skip artifacts whose target file already exists
         progress_factory: Passed through to download_all() for each notebook
         on_notebook: Called with (index, total, title) before each notebook —
@@ -919,7 +1200,10 @@ async def download_all_notebooks(
     for artifact_type in requested:
         validate_artifact_type(artifact_type)
     validate_output_format(output_format)
+    slide_deck_format = slide_deck_format.lower()
+    comic_format = comic_format.lower()
     validate_slide_deck_format(slide_deck_format)
+    validate_comic_format(comic_format)
 
     notebooks = list_notebooks(client)["notebooks"]
 
@@ -948,6 +1232,7 @@ async def download_all_notebooks(
                 artifact_types=artifact_types,
                 output_format=output_format,
                 slide_deck_format=slide_deck_format,
+                comic_format=comic_format,
                 skip_existing=skip_existing,
                 progress_factory=progress_factory,
                 notebook_dir_name=dir_name,
@@ -1030,7 +1315,7 @@ def _dispatch_sync(
         )
 
 
-async def _resolve_download_result(result: str | Awaitable[str]) -> str:
+async def _resolve_download_result(result: Any) -> Any:
     """Await async download results but also accept synchronous implementations."""
     if inspect.isawaitable(result):
         return await result
@@ -1057,7 +1342,9 @@ async def _dispatch_async(
     output_format: str,
     progress_callback: Callable[[int, int], None] | None,
     slide_deck_format: str = "pdf",
-) -> str:
+    comic_format: str = "pdf",
+    pages: list[int] | None = None,
+) -> Any:
     """Route to the correct async client method."""
     # Non-streaming types (sync client methods callable from async context)
     if artifact_type in ("report", "interactive_report"):
@@ -1102,6 +1389,20 @@ async def _dispatch_async(
             )
         )
     elif artifact_type == "slide_deck":
+        if slide_deck_format in IMAGE_PAGE_FORMATS:
+            download_slide_images = _get_download_method(
+                client, "download_slide_deck_images_async", "download_slide_deck_images"
+            )
+            return await _resolve_download_result(
+                download_slide_images(
+                    notebook_id,
+                    output_path,
+                    artifact_id,
+                    pages=pages,
+                    progress_callback=progress_callback,
+                    image_format=slide_deck_format,
+                )
+            )
         download_slide_deck = _get_download_method(
             client, "download_slide_deck_async", "download_slide_deck"
         )
@@ -1127,6 +1428,20 @@ async def _dispatch_async(
             )
         )
     elif artifact_type == "comic":
+        if comic_format in IMAGE_PAGE_FORMATS:
+            download_comic_images = _get_download_method(
+                client, "download_comic_images_async", "download_comic_images"
+            )
+            return await _resolve_download_result(
+                download_comic_images(
+                    notebook_id,
+                    output_path,
+                    artifact_id,
+                    pages=pages,
+                    progress_callback=progress_callback,
+                    image_format=comic_format,
+                )
+            )
         download_comic = _get_download_method(client, "download_comic_async", "download_comic")
         return await _resolve_download_result(
             download_comic(
