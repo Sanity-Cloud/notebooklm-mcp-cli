@@ -294,12 +294,19 @@ def maybe_attach_active_profile_note(result: Any, tool_name: str) -> None:
         if len(saved_profile_names()) < 2:
             return
         active = get_config().auth.default_profile
+        # Never infer creation attribution from mutable global config after the
+        # provider call. Creation tools must supply a client-bound profile.
         if tool_name in _MULTI_PROFILE_CREATE_TOOLS and result.get("status") == "success":
-            result.setdefault("active_profile", active)
+            bound = result.get("active_profile")
+            if not isinstance(bound, str) or not bound:
+                result.pop("active_profile", None)
+                result["profile_attribution"] = "unverified"
+            else:
+                active = bound
         if not get_session_profile():
             return
         result["active_profile_note"] = (
-            f"Using profile '{active}' because of a session switch (saved default: "
+            f"Profile '{active}' is reported for this result (saved default: "
             f"'{get_saved_default_profile()}'). If the user has not been told which account "
             "this is in this conversation, tell them."
         )

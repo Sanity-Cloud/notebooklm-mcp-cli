@@ -66,14 +66,15 @@ def test_server_info_and_instructions_expose_skill_version_check():
 def test_multi_profile_create_tools_include_active_profile():
     from notebooklm_tools.mcp.tools._utils import maybe_attach_active_profile_note
 
-    create_res = {"status": "success", "notebook_id": "nb-1"}
+    create_res = {"status": "success", "notebook_id": "nb-1", "active_profile": "default"}
     maybe_attach_active_profile_note(create_res, "notebook_create")
     assert create_res["active_profile"] == "default"
     assert "active_profile_note" not in create_res
 
     studio_res = {"status": "success", "artifact_id": "art-1"}
     maybe_attach_active_profile_note(studio_res, "studio_create")
-    assert studio_res["active_profile"] == "default"
+    assert studio_res["profile_attribution"] == "unverified"
+    assert "active_profile" not in studio_res
 
     read_res = {"status": "success", "notebooks": []}
     maybe_attach_active_profile_note(read_res, "notebook_list")

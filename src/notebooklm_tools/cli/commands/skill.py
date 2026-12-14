@@ -1042,7 +1042,11 @@ def update(
         except (OSError, ValueError) as exc:
             console.print(f"[red]Error:[/red] Could not create the skill file: {exc}")
             raise typer.Exit(1) from exc
-        sp.record_packaged_skill(zip_path)
+        receipt_saved = sp.record_packaged_skill(zip_path)
+        if not receipt_saved:
+            console.print(
+                "[yellow]Warning: ZIP created but package receipt could not be verified.[/yellow]"
+            )
         lines = sp.upload_instructions(zip_path)
         console.print(f"[green]✓[/green] {lines[0]}")
         for line in lines[1:]:
@@ -1090,7 +1094,11 @@ def package(
     except (OSError, ValueError) as exc:
         console.print(f"[red]Error:[/red] Could not create the skill file: {exc}")
         raise typer.Exit(1) from exc
-    sp.record_packaged_skill(zip_path)
+    receipt_saved = sp.record_packaged_skill(zip_path)
+    if not receipt_saved:
+        console.print(
+            "[yellow]Warning: ZIP created but package receipt could not be verified.[/yellow]"
+        )
     lines = sp.upload_instructions(zip_path)
     console.print(f"[green]✓[/green] {lines[0]}")
     for line in lines[1:]:

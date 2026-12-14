@@ -24,9 +24,9 @@ def download_artifact(
 ) -> ResultDict:
     """Download any NotebookLM artifact to a file (or directory of PNG/JPG images).
 
-    Downloads are staged atomically and are idempotent (re-running overwrites
-    the same destination cleanly, so it is safe to retry after a client or
-    bridge timeout).
+    Downloads stage content before publication where supported. A caller-side
+    timeout does not prove that a prior download stopped; reconcile its native
+    operation and output before retrying, especially for multi-page exports.
 
     Unified download tool replacing 9 separate download tools.
     Supports all artifact types: audio, video, report, mind_map, slide_deck,

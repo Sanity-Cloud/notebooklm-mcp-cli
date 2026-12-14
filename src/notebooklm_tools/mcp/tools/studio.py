@@ -251,6 +251,10 @@ def studio_create(
 
     try:
         client = get_client()
+        # Capture the actual client profile before the provider mutation.
+        bound_profile = getattr(client, "_profile_name", None)
+        if not isinstance(bound_profile, str) or not bound_profile:
+            bound_profile = None
         # Comics and sites take no title: the service ignores it, so it is not sent.
         title_options: dict[str, Any] = (
             {} if artifact_type in ("comic", "site") else {"title": title}
@@ -291,6 +295,11 @@ def studio_create(
             **result_payload,
             "status": "success",
             "notebook_url": notebooks_service.notebook_url(client, notebook_id),
+            **(
+                {"active_profile": bound_profile}
+                if bound_profile
+                else {"profile_attribution": "unverified"}
+            ),
         }
     except ValidationError as e:
         return error_result(_normalize_studio_validation_error(str(e)))

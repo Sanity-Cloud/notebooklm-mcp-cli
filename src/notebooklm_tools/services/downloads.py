@@ -2,12 +2,13 @@
 
 import asyncio
 import inspect
+import math
 import os
 import re
 import tempfile
 import time
 from collections.abc import Callable, Sequence
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from pathlib import Path
 from typing import Any, NotRequired, cast
 
@@ -43,6 +44,10 @@ IMAGE_PAGE_FORMATS = ("png", "jpg")
 # Cap expansion of a user-supplied range before allocating or scheduling downloads.
 # Keep the fork's stricter bounded page-selection policy during upstream sync.
 MAX_SELECTED_IMAGE_PAGES = 500
+# Conservative bounds on untrusted provider comic PDFs parsed on the server.
+MAX_COMIC_PDF_BYTES = 100 * 1024 * 1024
+MAX_COMIC_PDF_PAGES = 500
+MAX_COMIC_PDF_DIM_PT = 20_000
 
 # Types that support async streaming downloads with progress callbacks
 STREAMING_TYPES = ("audio", "video", "slide_deck", "infographic", "comic")
@@ -114,6 +119,7 @@ class DownloadResult(_DownloadResultBase, total=False):
     uniform_pages_applied: bool
     scaled_page_count: int
     page_size_hint: str
+    page_size_inspection: str
 
 
 class DownloadAllItem(TypedDict):
@@ -494,8 +500,14 @@ def normalize_pdf_page_sizes(
     try:
         from pypdf import PdfReader, PdfWriter
 
+        if pdf_path.stat().st_size > MAX_COMIC_PDF_BYTES:
+            raise ValueError("Comic PDF exceeds bounded inspection size.")
         reader = PdfReader(str(pdf_path))
+        if reader.is_encrypted:
+            raise ValueError("Encrypted comic PDFs cannot be inspected.")
         page_count = len(reader.pages)
+        if page_count > MAX_COMIC_PDF_PAGES:
+            raise ValueError("Comic PDF exceeds the bounded page count.")
         if page_count == 0:
             meta: dict[str, Any] = {"page_count": 0, "mixed_page_sizes": False}
             if uniform_pages:
@@ -503,6 +515,16 @@ def normalize_pdf_page_sizes(
             return meta
 
         dims = [(float(page.mediabox.width), float(page.mediabox.height)) for page in reader.pages]
+        if any(
+            not math.isfinite(w)
+            or not math.isfinite(h)
+            or w <= 0
+            or h <= 0
+            or w > MAX_COMIC_PDF_DIM_PT
+            or h > MAX_COMIC_PDF_DIM_PT
+            for w, h in dims
+        ):
+            raise ValueError("Comic PDF has unsafe or invalid page dimensions.")
         widths = [w for w, _ in dims]
         heights = [h for _, h in dims]
         mixed = (max(widths) - min(widths) > 1.0) or (max(heights) - min(heights) > 1.0)
@@ -525,6 +547,9 @@ def normalize_pdf_page_sizes(
             }
 
         target_w, target_h = max(dims, key=lambda pair: pair[0] * pair[1])
+        target_ratio = target_w / target_h
+        if any(abs((w / h) / target_ratio - 1.0) > 0.01 for w, h in dims):
+            raise ValueError("Comic PDF has mixed aspect ratios; refusing to distort panels.")
         writer = PdfWriter()
         scaled_count = 0
         for page, (w, h) in zip(reader.pages, dims, strict=True):
@@ -540,6 +565,13 @@ def normalize_pdf_page_sizes(
         try:
             with open(tmp_name, "wb") as fh:
                 writer.write(fh)
+            verified = PdfReader(tmp_name)
+            if len(verified.pages) != page_count or any(
+                abs(float(page.mediabox.width) - target_w) > 1.0
+                or abs(float(page.mediabox.height) - target_h) > 1.0
+                for page in verified.pages
+            ):
+                raise ValueError("Normalized comic PDF failed verification.")
             os.replace(tmp_name, pdf_path)
         except BaseException:
             Path(tmp_name).unlink(missing_ok=True)
@@ -556,10 +588,71 @@ def normalize_pdf_page_sizes(
     except Exception as exc:
         if uniform_pages:
             raise ServiceError(
-                f"Failed to normalize comic PDF page sizes: {exc}",
-                user_message="Downloaded the comic PDF, but could not normalize its page sizes.",
+                f"Failed to normalize comic PDF page sizes: {type(exc).__name__}",
+                user_message="Comic PDF could not be safely normalized; the previous destination was preserved.",
             ) from exc
-        return {}
+        # A returned {} would falsely suggest no inspection problem.
+        return {"page_size_inspection": "failed"}
+
+
+async def _normalize_pdf_in_worker(pdf_path: Path, *, uniform_pages: bool) -> dict[str, Any]:
+    """Ensure an in-flight stage-local worker finishes before cleanup on cancellation."""
+    worker = asyncio.create_task(
+        asyncio.to_thread(normalize_pdf_page_sizes, pdf_path, uniform_pages=uniform_pages)
+    )
+    try:
+        return await asyncio.shield(worker)
+    except asyncio.CancelledError:
+        with suppress(Exception):
+            await asyncio.shield(worker)
+        raise
+
+
+async def _download_comic_pdf_transaction(
+    client: NotebookLMClient,
+    notebook_id: str,
+    output_path: str,
+    artifact_id: str | None,
+    progress_callback: Callable[[int, int], None] | None,
+) -> DownloadResult:
+    """Normalize a stage-local comic PDF, then publish once to preserve prior bytes.
+
+    The normalizer runs on a worker thread to avoid blocking MCP's event loop.
+    Only the operation-owned stage is touched until final os.replace succeeds.
+    """
+    target = Path(output_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.is_symlink() or (target.exists() and not target.is_file()):
+        raise ValidationError("Comic output target must be a regular file.")
+    with tempfile.TemporaryDirectory(
+        prefix=".nlm-comic-", dir=target.parent, ignore_cleanup_errors=True
+    ) as staging_dir:
+        stage = Path(staging_dir) / target.name
+        saved = await _dispatch_async(
+            client,
+            notebook_id,
+            "comic",
+            str(stage),
+            artifact_id,
+            "json",
+            progress_callback,
+            slide_deck_format="pdf",
+            comic_format="pdf",
+            pages=None,
+        )
+        if not isinstance(saved, str) or not saved:
+            raise ServiceError("Comic download returned no staged PDF.")
+        staged_file = Path(saved)
+        if staged_file.resolve().parent != Path(staging_dir).resolve():
+            raise ServiceError("Comic download escaped its operation-owned staging directory.")
+        if not staged_file.is_file():
+            raise ServiceError("Comic download did not produce a staged regular PDF.")
+        metadata = await _normalize_pdf_in_worker(staged_file, uniform_pages=True)
+        if target.is_symlink() or (target.exists() and not target.is_file()):
+            raise ValidationError("Comic output target changed before publication.")
+        # On normal OS errors this leaves any prior target content untouched.
+        os.replace(staged_file, target)
+        return {"artifact_type": "comic", "path": str(target), **metadata}
 
 
 async def _download_once_async(
@@ -577,6 +670,10 @@ async def _download_once_async(
 ) -> DownloadResult:
     """Attempt one artifact download without readiness polling."""
     try:
+        if artifact_type == "comic" and comic_format == "pdf" and uniform_pages:
+            return await _download_comic_pdf_transaction(
+                client, notebook_id, output_path, artifact_id, progress_callback
+            )
         saved = await _dispatch_async(
             client,
             notebook_id,
@@ -678,7 +775,7 @@ async def _download_once_async(
 
     result: DownloadResult = {"artifact_type": artifact_type, "path": saved}
     if artifact_type == "comic" and comic_format == "pdf":
-        pdf_meta = normalize_pdf_page_sizes(Path(saved), uniform_pages=uniform_pages)
+        pdf_meta = await _normalize_pdf_in_worker(Path(saved), uniform_pages=uniform_pages)
         result.update(pdf_meta)  # type: ignore[typeddict-item]
     return result
 

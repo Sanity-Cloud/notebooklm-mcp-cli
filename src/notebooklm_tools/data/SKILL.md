@@ -521,7 +521,9 @@ contract.
    (`include_details=True` / CLI `--full`) includes `comic_url`, `comic_page_count`,
    and per-page `pages` metadata (`caption`, full intended panel script `text`, and
    `width`/`height`).
-3. **Download** once `completed` (idempotent — safe to retry after any timeout):
+3. **Download** once `completed`. After any client timeout, reconcile the prior
+   operation and destination before retrying; overlapping downloads are not
+   guaranteed to be isolated:
    - PDF: `download_artifact(artifact_type="comic", output_path="comic.pdf", artifact_id=..., uniform_pages=True)` (pass `uniform_pages=True` / CLI `--uniform` after revisions to normalize mixed half-res page sizes into a uniform PDF box) or `nlm download comic <nb-id> --id <comic-id> [--uniform]`.
    - Images (best for AI visual review — no PDF conversion needed): use `"jpg"` for
      ~6× smaller full-resolution JPEGs (~1 MB, stays under 5 MB vision API limits) or

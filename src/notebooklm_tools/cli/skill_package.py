@@ -5,6 +5,7 @@ account (Customize > Skills > Add), not the local ~/.claude/skills folder. This
 builds that upload file from the packaged data files.
 """
 
+import hashlib
 import json
 import os
 import platform
@@ -97,14 +98,31 @@ def _state_file() -> Path:
     return get_storage_dir() / "skill_package.json"
 
 
-def record_packaged_skill(zip_path: Path, version: str = __version__) -> None:
-    """Persist the last packaged skill version/path for update reminders. Never raises."""
+def _zip_digest(zip_path: Path) -> tuple[str, int]:
+    """Hash the exact archive bytes used for a local package receipt."""
+    digest = hashlib.sha256()
+    size = 0
+    with zip_path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+            size += len(chunk)
+    return digest.hexdigest(), size
+
+
+def record_packaged_skill(zip_path: Path, version: str = __version__) -> bool:
+    """Record an existing ZIP; return False on failure, never claim an unverified receipt."""
     try:
+        target = zip_path.expanduser().resolve(strict=True)
+        if not target.is_file():
+            return False
+        digest, size = _zip_digest(target)
         state_path = _state_file()
         state_path.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "version": version,
-            "path": str(zip_path),
+            "path": str(target),
+            "sha256": digest,
+            "byte_size": size,
             "packaged_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
         fd, tmp_name = tempfile.mkstemp(
@@ -113,16 +131,19 @@ def record_packaged_skill(zip_path: Path, version: str = __version__) -> None:
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 json.dump(payload, fh, indent=2)
+                fh.flush()
+                os.fsync(fh.fileno())
             os.replace(tmp_name, state_path)
         except BaseException:
             Path(tmp_name).unlink(missing_ok=True)
             raise
-    except OSError:
-        return
+        return True
+    except (OSError, ValueError):
+        return False
 
 
 def get_packaged_skill_state() -> dict[str, str] | None:
-    """Read the last recorded packaged skill metadata, or None if never recorded."""
+    """Only return a current local receipt when its recorded ZIP still matches."""
     try:
         state_path = _state_file()
         if not state_path.is_file():
@@ -131,11 +152,32 @@ def get_packaged_skill_state() -> dict[str, str] | None:
         if not isinstance(data, dict):
             return None
         version = data.get("version")
-        if not isinstance(version, str) or not version:
+        name = data.get("path")
+        digest = data.get("sha256")
+        size = data.get("byte_size")
+        if (
+            not isinstance(version, str)
+            or not version
+            or not isinstance(name, str)
+            or not name
+            or not isinstance(digest, str)
+            or len(digest) != 64
+            or type(size) is not int
+            or size < 0
+        ):
             return None
-        result: dict[str, str] = {"version": version}
-        if isinstance(data.get("path"), str):
-            result["path"] = data["path"]
+        archive = Path(name)
+        if not archive.is_file() or archive.stat().st_size != size:
+            return None
+        actual_digest, actual_size = _zip_digest(archive)
+        if actual_digest != digest or actual_size != size:
+            return None
+        result = {
+            "version": version,
+            "path": str(archive),
+            "sha256": digest,
+            "byte_size": str(size),
+        }
         if isinstance(data.get("packaged_at"), str):
             result["packaged_at"] = data["packaged_at"]
         return result

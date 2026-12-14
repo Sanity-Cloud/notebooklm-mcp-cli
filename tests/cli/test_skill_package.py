@@ -137,7 +137,8 @@ def test_record_and_read_packaged_skill_state(tmp_path, monkeypatch):
     monkeypatch.setenv("NOTEBOOKLM_MCP_CLI_PATH", str(tmp_path / "storage"))
     assert sp.get_packaged_skill_state() is None
     zip_path = tmp_path / "nlm-skill.zip"
-    sp.record_packaged_skill(zip_path, version="0.15.0")
+    zip_path.write_bytes(b"mock-archive")
+    assert sp.record_packaged_skill(zip_path, version="0.15.0") is True
     state = sp.get_packaged_skill_state()
     assert state is not None
     assert state["version"] == "0.15.0"
@@ -148,7 +149,9 @@ def test_record_and_read_packaged_skill_state(tmp_path, monkeypatch):
 def test_skill_update_warns_when_packaged_zip_is_outdated(tmp_path, monkeypatch):
     monkeypatch.setenv("NOTEBOOKLM_MCP_CLI_PATH", str(tmp_path / "storage"))
     monkeypatch.setattr(sp, "reveal_in_file_manager", lambda p: False)
-    sp.record_packaged_skill(tmp_path / "nlm-skill.zip", version="0.15.0")
+    zip_path = tmp_path / "nlm-skill.zip"
+    zip_path.write_bytes(b"mock-archive")
+    assert sp.record_packaged_skill(zip_path, version="0.15.0") is True
 
     from notebooklm_tools.cli.commands import skill as skill_cmd
 
