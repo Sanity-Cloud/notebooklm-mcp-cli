@@ -1106,13 +1106,13 @@ class DownloadMixin(BaseClient):
             }
             return (staged, final_target, enriched_item)
 
-        # Keep ownership of every concurrent fetch through failure and
-        # cancellation. asyncio.gather alone leaves its sibling tasks alive.
+        # Retain ownership of every concurrent fetch so a failed page cannot
+        # leave a sibling still writing after staging cleanup.
         tasks = [asyncio.create_task(_fetch_one(item)) for item in selected]
         backups: dict[Path, Path] = {}
         allocated_backups: list[Path] = []
+        retained_backups: set[Path] = set()
         published: list[Path] = []
-        rollback_failed = False
         try:
             try:
                 staged_items = list(await asyncio.gather(*tasks))
@@ -1122,8 +1122,9 @@ class DownloadMixin(BaseClient):
                 await asyncio.gather(*tasks, return_exceptions=True)
                 raise
 
-            # Stage backups for every existing output before replacing *any*
-            # page, allowing rollback on normal Windows promotion failures.
+            # Back up every existing target *before* publishing any pages.
+            # Track each allocated path right after creation because copy2 can
+            # leave a partial backup when it raises.
             for _, final_target, _ in staged_items:
                 if final_target.is_symlink():
                     raise ArtifactDownloadError(
@@ -1134,9 +1135,11 @@ class DownloadMixin(BaseClient):
                         raise ArtifactDownloadError(
                             artifact_type, details="Output target is not a regular file."
                         )
-                    backup = dest_dir / f".nlm-backup-{uuid.uuid4().hex}.bak"
-                    # Track before copying: copy2() may create a partial backup
-                    # and then raise, leaving prior-file content exposed.
+                    backup = dest_dir / f".nlm-backup-{final_target.name}.{uuid.uuid4().hex}.bak"
+                    # Reserve the backup with restrictive initial permissions
+                    # before copy2 can write private prior-page bytes.
+                    fd = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                    os.close(fd)
                     allocated_backups.append(backup)
                     shutil.copy2(final_target, backup)
                     backups[final_target] = backup
@@ -1167,36 +1170,49 @@ class DownloadMixin(BaseClient):
                         }
                     )
             except BaseException as primary_error:
-                # Undo every successful promotion in reverse order; retain
-                # recovery backups if Windows refuses a restoration.
-                failures: list[str] = []
+                rollback_failures: list[str] = []
                 for target in reversed(published):
+                    original = backups.get(target)
                     try:
-                        previous_backup = backups.get(target)
-                        if previous_backup is not None:
-                            os.replace(previous_backup, target)
-                        else:
+                        if original is None:
                             target.unlink(missing_ok=True)
+                        else:
+                            os.replace(original, target)
                     except OSError:
-                        failures.append(target.name)
-                if failures:
-                    rollback_failed = True
+                        rollback_failures.append(target.name)
+                        if original is not None:
+                            retained_backups.add(original)
+                if rollback_failures:
+                    failed_names = ", ".join(rollback_failures)
                     raise ArtifactDownloadError(
                         artifact_type,
                         details=(
-                            "Page publication failed and rollback is incomplete; "
+                            f"Page publication failed and rollback is incomplete for {failed_names}; "
                             "recovery backups were retained."
                         ),
                     ) from primary_error
                 raise
         finally:
-            # Sibling cancellation was awaited above, so no task may recreate
-            # a staging file after this cleanup.
+            # Cleanup is best-effort: never mask a primary exception or fail an
+            # already-completed export when a temp file is transiently locked.
+            cleanup_failures = 0
             for staged in staged_paths:
-                staged.unlink(missing_ok=True)
-            if not rollback_failed:
-                for backup in allocated_backups:
+                try:
+                    staged.unlink(missing_ok=True)
+                except OSError:
+                    cleanup_failures += 1
+            for backup in allocated_backups:
+                if backup in retained_backups:
+                    continue
+                try:
                     backup.unlink(missing_ok=True)
+                except OSError:
+                    cleanup_failures += 1
+            if cleanup_failures:
+                logger.warning(
+                    "Visual download could not remove %d temporary file(s).",
+                    cleanup_failures,
+                )
 
         return {
             "path": str(primary_path),
