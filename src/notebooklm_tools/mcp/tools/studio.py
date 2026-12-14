@@ -251,6 +251,10 @@ def studio_create(
 
     try:
         client = get_client()
+        # Capture the actual client profile before the provider mutation.
+        bound_profile = getattr(client, "_profile_name", None)
+        if not isinstance(bound_profile, str) or not bound_profile:
+            bound_profile = None
         # Comics and sites take no title: the service ignores it, so it is not sent.
         title_options: dict[str, Any] = (
             {} if artifact_type in ("comic", "site") else {"title": title}
@@ -284,6 +288,11 @@ def studio_create(
         )
         artifact_status = result.get("status")
         result_payload = dict(result)
+        # Discard upstream/service attribution: only the actual bound client
+        # selected before dispatch can identify the account for this mutation.
+        result_payload.pop("active_profile", None)
+        result_payload.pop("profile_attribution", None)
+        result_payload.pop("active_profile_note", None)
         if artifact_status is not None:
             result_payload["artifact_status"] = artifact_status
             result_payload.pop("status", None)
@@ -291,6 +300,11 @@ def studio_create(
             **result_payload,
             "status": "success",
             "notebook_url": notebooks_service.notebook_url(client, notebook_id),
+            **(
+                {"active_profile": bound_profile}
+                if bound_profile
+                else {"profile_attribution": "unverified"}
+            ),
         }
     except ValidationError as e:
         return error_result(_normalize_studio_validation_error(str(e)))
@@ -334,6 +348,7 @@ def studio_status(
                 - type: audio, video, report, etc.
                 - status: queued, in_progress, completed, failed
                 - created_at: Creation timestamp
+                - elapsed_seconds: Seconds since created_at (present while queued or in_progress)
                 - error_reason: Failure guidance when status is failed
               With include_details=True, artifacts also include prompts, source IDs,
               report content, media URLs (audio_url, video_url, infographic_url,

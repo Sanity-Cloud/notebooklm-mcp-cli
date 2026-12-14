@@ -76,6 +76,11 @@ def notebook_create(title: str = "") -> ResultDict:
     """
     try:
         client = get_client()
+        # Bind response attribution to the client selected for this mutation,
+        # not to the mutable process-wide default after the provider call.
+        bound_profile = getattr(client, "_profile_name", None)
+        if not isinstance(bound_profile, str) or not bound_profile:
+            bound_profile = None
         result = notebooks_service.create_notebook(client, title)
         return {
             "status": "success",
@@ -86,6 +91,11 @@ def notebook_create(title: str = "") -> ResultDict:
                 "url": result["url"],
             },
             "message": result["message"],
+            **(
+                {"active_profile": bound_profile}
+                if bound_profile
+                else {"profile_attribution": "unverified"}
+            ),
         }
     except ServiceError as e:
         return error_result(e.user_message, hint=e.hint)

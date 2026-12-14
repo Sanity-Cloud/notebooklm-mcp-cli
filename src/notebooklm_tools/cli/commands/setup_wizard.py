@@ -767,7 +767,13 @@ def _make_upload_zip() -> SetupResult:
         zip_path = sp.build_skill_zip(sp.default_output_dir())
     except (OSError, ValueError) as exc:
         return SetupResult(UPLOAD_ROW_VALUE, "failed", None, (), f"Couldn't create file: {exc}")
-    return SetupResult(UPLOAD_ROW_VALUE, "created", zip_path, (), "File ready to upload")
+    recorded = sp.record_packaged_skill(zip_path)
+    message = (
+        "File ready to upload"
+        if recorded
+        else "File created, but package receipt was not recorded; verify the ZIP before uploading"
+    )
+    return SetupResult(UPLOAD_ROW_VALUE, "created" if recorded else "failed", zip_path, (), message)
 
 
 def _show_upload_steps(zip_path: Path) -> None:

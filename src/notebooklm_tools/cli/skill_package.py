@@ -5,6 +5,8 @@ account (Customize > Skills > Add), not the local ~/.claude/skills folder. This
 builds that upload file from the packaged data files.
 """
 
+import hashlib
+import json
 import os
 import platform
 import re
@@ -12,11 +14,14 @@ import shutil
 import subprocess
 import tempfile
 import zipfile
+from contextlib import contextmanager, suppress
+from datetime import UTC, datetime
 from pathlib import Path
 
 import yaml
 
 from notebooklm_tools import __version__
+from notebooklm_tools.utils.config import get_storage_dir
 
 SKILL_NAME = "nlm-skill"
 ZIP_NAME = f"{SKILL_NAME}.zip"
@@ -88,6 +93,143 @@ def build_skill_zip(output_dir: Path, data_dir: Path | None = None) -> Path:
         Path(tmp_name).unlink(missing_ok=True)
         raise
     return target
+
+
+def _state_file() -> Path:
+    return get_storage_dir() / "skill_package.json"
+
+
+def _zip_digest(zip_path: Path) -> tuple[str, int]:
+    """Hash the exact archive bytes used for a local package receipt."""
+    digest = hashlib.sha256()
+    size = 0
+    with zip_path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+            size += len(chunk)
+    return digest.hexdigest(), size
+
+
+@contextmanager
+def _receipt_file_lock(state_path: Path):
+    """Serialize receipt writers across processes using native file locks."""
+    lock_path = state_path.with_name(".skill-package.lock")
+    with lock_path.open("a+b") as lock_file:
+        if os.name == "nt":
+            import msvcrt
+
+            lock_file.seek(0, os.SEEK_END)
+            if lock_file.tell() == 0:
+                lock_file.write(b"\0")
+                lock_file.flush()
+            lock_file.seek(0)
+            msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                lock_file.seek(0)
+                msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+
+def record_packaged_skill(zip_path: Path, version: str = __version__) -> bool:
+    """Record a verified local ZIP only on successful publication.
+
+    A failure leaves the last *successfully recorded* receipt untouched. This
+    API does not track the latest attempted package: that cannot be persisted
+    reliably when the filesystem refuses writes. Callers must check the False
+    result and must never describe an older receipt as the new attempt.
+    """
+    try:
+        target = zip_path.expanduser().resolve(strict=True)
+        if not target.is_file():
+            return False
+        digest, size = _zip_digest(target)
+        state_path = _state_file()
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "version": version,
+            "path": str(target),
+            "sha256": digest,
+            "byte_size": size,
+            "packaged_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+        with _receipt_file_lock(state_path):
+            fd, tmp_name = tempfile.mkstemp(
+                prefix=".skill-package-", suffix=".json", dir=state_path.parent
+            )
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    json.dump(payload, fh, indent=2)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                os.replace(tmp_name, state_path)
+            except BaseException:
+                with suppress(OSError):
+                    Path(tmp_name).unlink(missing_ok=True)
+                # Failed publication is not a new successful receipt. Do not
+                # erase an independently valid earlier package; importantly,
+                # filesystem lockouts may prohibit both replace and unlink.
+                raise
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def get_packaged_skill_state() -> dict[str, str] | None:
+    """Return the last successfully recorded ZIP, verified against current bytes.
+
+    This is never a latest-attempt status: rejected write attempts cannot be
+    durably observed when storage is unavailable. A stale/missing ZIP fails
+    verification and is not returned.
+    """
+    try:
+        state_path = _state_file()
+        if not state_path.is_file():
+            return None
+        data = json.loads(state_path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return None
+        version = data.get("version")
+        name = data.get("path")
+        digest = data.get("sha256")
+        size = data.get("byte_size")
+        if (
+            not isinstance(version, str)
+            or not version
+            or not isinstance(name, str)
+            or not name
+            or not isinstance(digest, str)
+            or len(digest) != 64
+            or type(size) is not int
+            or size < 0
+        ):
+            return None
+        archive = Path(name)
+        if not archive.is_file() or archive.stat().st_size != size:
+            return None
+        actual_digest, actual_size = _zip_digest(archive)
+        if actual_digest != digest or actual_size != size:
+            return None
+        result = {
+            "receipt_kind": "last_successfully_recorded",
+            "version": version,
+            "path": str(archive),
+            "sha256": digest,
+            "byte_size": str(size),
+        }
+        if isinstance(data.get("packaged_at"), str):
+            result["packaged_at"] = data["packaged_at"]
+        return result
+    except (OSError, ValueError, TypeError):
+        return None
 
 
 def default_output_dir() -> Path:
