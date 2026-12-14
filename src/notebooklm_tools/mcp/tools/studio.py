@@ -288,6 +288,11 @@ def studio_create(
         )
         artifact_status = result.get("status")
         result_payload = dict(result)
+        # Discard upstream/service attribution: only the actual bound client
+        # selected before dispatch can identify the account for this mutation.
+        result_payload.pop("active_profile", None)
+        result_payload.pop("profile_attribution", None)
+        result_payload.pop("active_profile_note", None)
         if artifact_status is not None:
             result_payload["artifact_status"] = artifact_status
             result_payload.pop("status", None)

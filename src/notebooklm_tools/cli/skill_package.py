@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import tempfile
 import zipfile
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -109,8 +110,37 @@ def _zip_digest(zip_path: Path) -> tuple[str, int]:
     return digest.hexdigest(), size
 
 
+@contextmanager
+def _receipt_file_lock(state_path: Path):
+    """Serialize receipt writers across processes using native file locks."""
+    lock_path = state_path.with_name(".skill-package.lock")
+    with lock_path.open("a+b") as lock_file:
+        if os.name == "nt":
+            import msvcrt
+
+            lock_file.seek(0, os.SEEK_END)
+            if lock_file.tell() == 0:
+                lock_file.write(b"\0")
+                lock_file.flush()
+            lock_file.seek(0)
+            msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                lock_file.seek(0)
+                msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+
 def record_packaged_skill(zip_path: Path, version: str = __version__) -> bool:
-    """Record an existing ZIP; return False on failure, never claim an unverified receipt."""
+    """Record an existing ZIP, fail closed on a stale prior receipt after write failure."""
     try:
         target = zip_path.expanduser().resolve(strict=True)
         if not target.is_file():
@@ -125,18 +155,28 @@ def record_packaged_skill(zip_path: Path, version: str = __version__) -> bool:
             "byte_size": size,
             "packaged_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
-        fd, tmp_name = tempfile.mkstemp(
-            prefix=".skill-package-", suffix=".json", dir=state_path.parent
-        )
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(payload, fh, indent=2)
-                fh.flush()
-                os.fsync(fh.fileno())
-            os.replace(tmp_name, state_path)
-        except BaseException:
-            Path(tmp_name).unlink(missing_ok=True)
-            raise
+        with _receipt_file_lock(state_path):
+            previous = state_path.read_bytes() if state_path.is_file() else None
+            fd, tmp_name = tempfile.mkstemp(
+                prefix=".skill-package-", suffix=".json", dir=state_path.parent
+            )
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    json.dump(payload, fh, indent=2)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                os.replace(tmp_name, state_path)
+            except BaseException:
+                with suppress(OSError):
+                    Path(tmp_name).unlink(missing_ok=True)
+                # Avoid presenting the old package as the latest successful
+                # attempt. The lock excludes other cooperating receipt writers;
+                # compare before invalidating to avoid deleting new state.
+                if previous is not None:
+                    with suppress(OSError):
+                        if state_path.read_bytes() == previous:
+                            state_path.unlink(missing_ok=True)
+                raise
         return True
     except (OSError, ValueError):
         return False

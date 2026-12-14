@@ -283,6 +283,15 @@ def maybe_attach_active_profile_note(result: Any, tool_name: str) -> None:
     """
     if not isinstance(result, dict) or tool_name == "profile":
         return
+    # A provider action with no client-bound identity must not acquire a
+    # conflicting attribution note from mutable process-global settings.
+    if (
+        tool_name in _MULTI_PROFILE_CREATE_TOOLS
+        and result.get("profile_attribution") == "unverified"
+    ):
+        result.pop("active_profile", None)
+        result.pop("active_profile_note", None)
+        return
     try:
         from notebooklm_tools.services.auth_storage import saved_profile_names
         from notebooklm_tools.utils.config import (
