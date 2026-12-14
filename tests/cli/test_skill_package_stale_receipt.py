@@ -18,8 +18,13 @@ def test_failed_new_receipt_does_not_publish_stale_old_receipt(tmp_path, monkeyp
     assert new_path.resolve() != Path(old["path"]).resolve()
     with patch.object(sp.os, "replace", side_effect=OSError("locked receipt")):
         assert sp.record_packaged_skill(new_path, version="0.19.4") is False
-    assert sp.get_packaged_skill_state() is None
-    assert not list((tmp_path / "state").glob(".skill-package-*"))
+    preserved = sp.get_packaged_skill_state()
+    assert preserved is not None
+    assert preserved["receipt_kind"] == "last_successfully_recorded"
+    assert preserved["version"] == "0.19.3"
+    assert Path(preserved["path"]) == old_path.resolve()
+    assert preserved["sha256"] == old["sha256"]
+    assert not list((tmp_path / "state").glob(".skill-package-*.json"))
 
 
 def test_receipt_reestablished_after_a_failed_writer(tmp_path, monkeypatch):
@@ -31,7 +36,9 @@ def test_receipt_reestablished_after_a_failed_writer(tmp_path, monkeypatch):
     assert sp.record_packaged_skill(first)
     with patch.object(sp.os, "replace", side_effect=OSError("injected lock")):
         assert sp.record_packaged_skill(second) is False
-    assert sp.get_packaged_skill_state() is None
+    still_first = sp.get_packaged_skill_state()
+    assert still_first is not None
+    assert Path(still_first["path"]) == first.resolve()
     assert sp.record_packaged_skill(second)
     state = sp.get_packaged_skill_state()
     assert state is not None

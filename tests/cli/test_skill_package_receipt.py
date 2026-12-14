@@ -45,6 +45,7 @@ def test_cli_package_reports_receipt_failure(tmp_path, monkeypatch):
     monkeypatch.setattr(sp, "reveal_in_file_manager", lambda path: False)
     monkeypatch.setattr(sp, "record_packaged_skill", lambda *args, **kwargs: False)
     result = CliRunner().invoke(main_app, ["skill", "package", "--output", str(tmp_path)])
-    assert result.exit_code == 0
+    assert result.exit_code == 1
     assert (tmp_path / "nlm-skill.zip").is_file()
-    assert "receipt could not be verified" in result.output
+    assert "receipt was not recorded" in result.output
+    assert "Do not treat that older ZIP as this new package" in " ".join(result.output.split())

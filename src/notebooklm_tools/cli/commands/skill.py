@@ -917,14 +917,14 @@ def _print_upload_skill_notice() -> None:
         packaged_ver = state["version"]
         if packaged_ver != __version__:
             console.print(
-                f"[yellow]⚠  Claude Desktop Chat/Cowork and claude.ai are not updated locally "
-                f"(last packaged nlm-skill.zip: v{packaged_ver}, current: v{__version__}). "
+                f"[yellow]⚠  Last successfully recorded local ZIP: v{packaged_ver}; "
+                f"current CLI: v{__version__}. Failed packaging attempts are not recorded. "
                 f"Run 'nlm skill package' and re-upload.[/yellow]"
             )
             return
         console.print(
-            f"[dim]Claude Desktop Chat/Cowork & claude.ai upload zip: v{packaged_ver} "
-            "(re-upload in Customize → Skills → Add if not yet uploaded).[/dim]"
+            f"[dim]Last successfully recorded local Claude upload ZIP: v{packaged_ver} "
+            "(not proof of latest attempt or cloud upload; re-upload in Customize → Skills → Add if not yet uploaded).[/dim]"
         )
         return
 
@@ -1045,8 +1045,11 @@ def update(
         receipt_saved = sp.record_packaged_skill(zip_path)
         if not receipt_saved:
             console.print(
-                "[yellow]Warning: ZIP created but package receipt could not be verified.[/yellow]"
+                "[red]Error: ZIP created, but its receipt was not recorded. "
+                "A previous successfully recorded ZIP may still be reported. "
+                "Do not treat that older ZIP as this new package.[/red]"
             )
+            raise typer.Exit(1)
         lines = sp.upload_instructions(zip_path)
         console.print(f"[green]✓[/green] {lines[0]}")
         for line in lines[1:]:
@@ -1097,8 +1100,11 @@ def package(
     receipt_saved = sp.record_packaged_skill(zip_path)
     if not receipt_saved:
         console.print(
-            "[yellow]Warning: ZIP created but package receipt could not be verified.[/yellow]"
+            "[red]Error: ZIP created, but its receipt was not recorded. "
+            "A previous successfully recorded ZIP may still be reported. "
+            "Do not treat that older ZIP as this new package.[/red]"
         )
+        raise typer.Exit(1)
     lines = sp.upload_instructions(zip_path)
     console.print(f"[green]✓[/green] {lines[0]}")
     for line in lines[1:]:

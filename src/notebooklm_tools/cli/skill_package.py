@@ -140,7 +140,13 @@ def _receipt_file_lock(state_path: Path):
 
 
 def record_packaged_skill(zip_path: Path, version: str = __version__) -> bool:
-    """Record an existing ZIP, fail closed on a stale prior receipt after write failure."""
+    """Record a verified local ZIP only on successful publication.
+
+    A failure leaves the last *successfully recorded* receipt untouched. This
+    API does not track the latest attempted package: that cannot be persisted
+    reliably when the filesystem refuses writes. Callers must check the False
+    result and must never describe an older receipt as the new attempt.
+    """
     try:
         target = zip_path.expanduser().resolve(strict=True)
         if not target.is_file():
@@ -156,7 +162,6 @@ def record_packaged_skill(zip_path: Path, version: str = __version__) -> bool:
             "packaged_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
         with _receipt_file_lock(state_path):
-            previous = state_path.read_bytes() if state_path.is_file() else None
             fd, tmp_name = tempfile.mkstemp(
                 prefix=".skill-package-", suffix=".json", dir=state_path.parent
             )
@@ -169,13 +174,9 @@ def record_packaged_skill(zip_path: Path, version: str = __version__) -> bool:
             except BaseException:
                 with suppress(OSError):
                     Path(tmp_name).unlink(missing_ok=True)
-                # Avoid presenting the old package as the latest successful
-                # attempt. The lock excludes other cooperating receipt writers;
-                # compare before invalidating to avoid deleting new state.
-                if previous is not None:
-                    with suppress(OSError):
-                        if state_path.read_bytes() == previous:
-                            state_path.unlink(missing_ok=True)
+                # Failed publication is not a new successful receipt. Do not
+                # erase an independently valid earlier package; importantly,
+                # filesystem lockouts may prohibit both replace and unlink.
                 raise
         return True
     except (OSError, ValueError):
@@ -183,7 +184,12 @@ def record_packaged_skill(zip_path: Path, version: str = __version__) -> bool:
 
 
 def get_packaged_skill_state() -> dict[str, str] | None:
-    """Only return a current local receipt when its recorded ZIP still matches."""
+    """Return the last successfully recorded ZIP, verified against current bytes.
+
+    This is never a latest-attempt status: rejected write attempts cannot be
+    durably observed when storage is unavailable. A stale/missing ZIP fails
+    verification and is not returned.
+    """
     try:
         state_path = _state_file()
         if not state_path.is_file():
@@ -213,6 +219,7 @@ def get_packaged_skill_state() -> dict[str, str] | None:
         if actual_digest != digest or actual_size != size:
             return None
         result = {
+            "receipt_kind": "last_successfully_recorded",
             "version": version,
             "path": str(archive),
             "sha256": digest,

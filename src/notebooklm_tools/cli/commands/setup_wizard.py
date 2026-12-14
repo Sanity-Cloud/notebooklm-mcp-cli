@@ -773,7 +773,7 @@ def _make_upload_zip() -> SetupResult:
         if recorded
         else "File created, but package receipt was not recorded; verify the ZIP before uploading"
     )
-    return SetupResult(UPLOAD_ROW_VALUE, "created", zip_path, (), message)
+    return SetupResult(UPLOAD_ROW_VALUE, "created" if recorded else "failed", zip_path, (), message)
 
 
 def _show_upload_steps(zip_path: Path) -> None:
