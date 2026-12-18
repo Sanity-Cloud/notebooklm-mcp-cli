@@ -4,6 +4,13 @@ from pathlib import Path
 
 import pytest
 
+# tests/test_launcher.py is a subprocess helper script, not a test module.
+# Collecting it would import it and install its fail-closed keyring /
+# credential-backend guards process-wide, polluting unrelated tests
+# (e.g. cli/test_login_storage_choice.py fails only in full-suite runs).
+# Subprocess users still execute it by path, so only collection is skipped.
+collect_ignore = ["test_launcher.py"]
+
 
 def _is_allowed_live_modification(rel_path: str) -> bool:
     """Check if a modified file in ~/.notebooklm-mcp-cli is on the live-written allowlist."""
