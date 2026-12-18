@@ -75,7 +75,12 @@ def test_old_successful_receipt_is_not_cloud_or_latest_attempt_claim(tmp_path, m
     monkeypatch.setenv("NOTEBOOKLM_MCP_CLI_PATH", str(tmp_path / "storage"))
     archive = tmp_path / "previous.zip"
     archive.write_bytes(b"previous")
-    assert sp.record_packaged_skill(archive, version="0.19.4")
+    # Record at the *current* CLI version so the status notice takes the
+    # equal-version branch (the disclaimer under test). A hardcoded version
+    # breaks whenever the release version bump moves past it.
+    from notebooklm_tools import __version__
+
+    assert sp.record_packaged_skill(archive, version=__version__)
     from notebooklm_tools.cli.commands import skill as skill_cmd
 
     monkeypatch.setattr(skill_cmd, "check_install_status", lambda *_args: (False, None))
