@@ -15,7 +15,7 @@ from typing import Any, Protocol, cast
 
 import httpx as _httpx
 
-from .base import BaseClient
+from .base import BaseClient, _extract_user_message
 from .data_types import ConversationTurn
 from .errors import NotebookLMError
 
@@ -78,16 +78,25 @@ GOOGLE_ERROR_CODES = {
 class QueryRejectedError(NotebookLMError):
     """Raised when Google returns an error response instead of an answer."""
 
-    def __init__(self, error_code: int, error_type: str = "", raw_detail: str = "") -> None:
+    def __init__(
+        self,
+        error_code: int,
+        error_type: str = "",
+        raw_detail: str = "",
+        user_message: str = "",
+    ) -> None:
         code_name = GOOGLE_ERROR_CODES.get(error_code, "UNKNOWN")
         msg = f"Google rejected the query (error code {error_code}: {code_name})"
         if error_type:
             msg += f" [{error_type}]"
+        if user_message:
+            msg += f": {user_message}"
         super().__init__(msg)
         self.error_code = error_code
         self.code_name = code_name
         self.error_type = error_type
         self.raw_detail = raw_detail
+        self.user_message = user_message
 
 
 class _NotebookLookupProtocol(Protocol):
@@ -448,6 +457,89 @@ class ConversationMixin(BaseClient):
     # Query Operations
     # =========================================================================
 
+    def _recover_interrupted_query(
+        self,
+        notebook_id: str,
+        conversation_id: str,
+        question: str,
+        started_ns: int,
+        deadline: float | None,
+    ) -> tuple[str, dict[str, Any], str] | None:
+        """Read a completed consumer turn without replaying the chat POST."""
+        # khqZz returns newest first. Status 1 can contain an empty placeholder
+        # while generation continues after the stream has disconnected.
+        end = time.monotonic() + 60
+        if deadline is not None:
+            end = min(end, deadline)
+        prompt_id = None
+        params = [
+            [2, None, [1], [1, None, None, None, None, None, None, None, None, None, [1, 3]]],
+            None,
+            None,
+            conversation_id,
+            4,
+        ]
+        for delay in (0, 1, 2, 3, 5, 8, 10, 10, 10, 10):
+            if time.monotonic() + delay >= end:
+                break
+            if delay:
+                time.sleep(delay)
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                break
+            try:
+                result = self._call_rpc(
+                    self.RPC_GET_CONVERSATION_TURNS,
+                    params,
+                    path=f"/notebook/{notebook_id}",
+                    timeout=remaining,
+                    single_attempt=True,
+                )
+                if time.monotonic() >= end or not result or not result[0]:
+                    return None
+                # We request two pairs, newest first. Without a request ID we
+                # can only trust a unique new prompt. Check the previous pair
+                # even on the first poll, before we have pinned a prompt ID.
+                page = result[0]
+                if len(page) == 4:
+                    previous_answer, previous_prompt = page[2:]
+                    if previous_answer[2] != 2 or previous_prompt[2] != 1:
+                        return None
+                    sec, ns = previous_prompt[1]
+                    if sec * 1_000_000_000 + ns >= started_ns:
+                        return None
+                elif len(page) != 2 or (len(result) > 1 and result[1]):
+                    return None
+                answer, prompt = page[:2]
+                if answer[2] != 2 or prompt[2] != 1 or prompt[3] != question:
+                    return None
+                # Another client may submit the same question while we poll.
+                if not isinstance(prompt[0], str) or not prompt[0]:
+                    return None
+                if prompt_id is not None and prompt[0] != prompt_id:
+                    return None
+                prompt_id = prompt[0]
+                sec, ns = prompt[1]
+                if sec * 1_000_000_000 + ns < started_ns:
+                    return None
+                if answer[5] == 1:
+                    continue
+                if answer[5] != 2:
+                    return None
+                frame = answer[4][0]
+                if frame[2][0] != conversation_id or frame[4][-1] != 1:
+                    return None
+                if isinstance(frame[0], str) and frame[0].strip():
+                    citations = self._extract_citation_data(frame[4])
+                    if time.monotonic() >= end:
+                        return None
+                    return frame[0], citations, conversation_id
+                return None
+            except (_httpx.HTTPError, NotebookLMError, IndexError, TypeError, ValueError, KeyError):
+                # Keep the original transport exception if recovery is unavailable.
+                return None
+        return None
+
     def query(
         self,
         notebook_id: str,
@@ -643,9 +735,18 @@ class ConversationMixin(BaseClient):
         url = f"{self._get_base_url()}{endpoint}?{query_string}"
 
         cookies = self._get_httpx_cookies()
-        # The streamed query endpoint is stricter than batchexecute and rejects
-        # form-encoded payloads without an explicit Content-Type header.
-        headers = {"Content-Type": "application/x-www-form-urlencoded;charset=UTF-8"}
+        # Match BaseClient._get_client() browser headers on GenerateFreeFormStreamed
+        # so Google's query backend sees the same fingerprint as batchexecute calls.
+        base_url = self._get_base_url()
+        headers = {
+            "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
+            "Origin": base_url,
+            "Referer": f"{base_url}/notebook/{notebook_id}" if notebook_id else f"{base_url}/",
+            "X-Same-Domain": "1",
+            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
+        }
+        if self.csrf_token:
+            headers["X-Goog-Csrf-Token"] = self.csrf_token
         if self._cdp_rpc_transport_enabled():
             response_text = self._post_form_via_cdp(url, body, request_timeout)
 
@@ -657,14 +758,34 @@ class ConversationMixin(BaseClient):
             # Read the stream line by line: the endpoint repeats the whole answer
             # and source snapshot in every frame, so the full body can reach ~1 GB
             # (issues #314, #424). Only the current frame is kept in memory.
-            with (
-                _httpx.Client(timeout=request_timeout, cookies=cookies, headers=headers) as client,
-                client.stream("POST", url, content=body) as response,
-            ):
-                response.raise_for_status()
-                answer_text, citation_data, server_conv_id = self._parse_query_response(
-                    _log_query_stream_size(_iter_query_lines(response.iter_text()))
+            started_ns = time.time_ns()
+            try:
+                with (
+                    _httpx.Client(
+                        timeout=request_timeout, cookies=cookies, headers=headers
+                    ) as client,
+                    client.stream("POST", url, content=body) as response,
+                ):
+                    response.raise_for_status()
+                    self._capture_rotated_cookies(response)
+                    answer_text, citation_data, server_conv_id = self._parse_query_response(
+                        # SanityCloud guard: log stream size only, never response
+                        # contents (upstream _debug_log_head exposes raw frames).
+                        _log_query_stream_size(_iter_query_lines(response.iter_text()))
+                    )
+            except _httpx.RemoteProtocolError:
+                if self._is_enterprise():
+                    raise
+                recovered = self._recover_interrupted_query(
+                    notebook_id,
+                    conversation_id,
+                    query_text,
+                    started_ns,
+                    deadline,
                 )
+                if recovered is None:
+                    raise
+                answer_text, citation_data, server_conv_id = recovered
 
         # If the server assigned a conversation ID in the response, use it.
         # This is the key mechanism for chat history persistence — the server
@@ -812,9 +933,28 @@ class ConversationMixin(BaseClient):
                 error_code=err["code"],
                 error_type=err.get("type", ""),
                 raw_detail=err.get("raw", ""),
+                user_message=err.get("user_message", ""),
             )
 
         return result, answer_citation_data, server_conv_id
+
+    def _capture_rotated_cookies(self, response: Any) -> None:
+        """Persist any Set-Cookie updates returned by the streamed query response."""
+        resp_cookies = getattr(response, "cookies", None)
+        if not resp_cookies or not hasattr(resp_cookies, "items"):
+            return
+        try:
+            rotated = dict(resp_cookies.items())
+        except Exception:
+            return
+        if not rotated:
+            return
+        with self._state_lock:
+            if isinstance(self.cookies, dict):
+                self.cookies.update(rotated)
+            if self._client is not None:
+                for name, value in rotated.items():
+                    self._client.cookies.set(name, value)
 
     def _extract_error_from_chunk(self, json_str: str) -> dict[str, Any] | None:
         """Check if a JSON chunk contains a Google API error.
@@ -851,15 +991,19 @@ class ConversationMixin(BaseClient):
                 continue
 
             error_type = ""
+            user_message = ""
             if len(error_info) > 2 and isinstance(error_info[2], list):
                 for detail in error_info[2]:
                     if isinstance(detail, list) and len(detail) > 0 and isinstance(detail[0], str):
                         error_type = detail[0]
+                        if len(detail) > 1:
+                            user_message = _extract_user_message(detail[1])
                         break
 
             return {
                 "code": error_code,
                 "type": error_type,
+                "user_message": user_message,
                 "raw": json_str[:500],
             }
 

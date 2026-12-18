@@ -322,6 +322,9 @@ class BaseClient:
     RPC_SET_ARTIFACT_FIELDS = "rc3d8d"  # Update artifact fields via field mask (same RPC as rename)
     RPC_START_ARTIFACT = "Rytqqe"  # Kick off generation of a (suggested) artifact
     RPC_REVISE_SLIDE_DECK = "KmcKPe"  # Revise existing slide deck with per-slide instructions
+    RPC_STUDIO_FORMATS = "sqTeoe"  # Fetch studio format catalog & account-supported durations
+    RPC_PROMPT_SUGGESTIONS = "otmP3b"  # Generate suggested prompts / Immersive Audio shows
+    RPC_IMMERSIVE_PREVIEW = "lC8lld"  # Generate Immersive Audio preview clip + production spec
 
     # Mind map RPCs
     RPC_GENERATE_MIND_MAP = "yyryJe"  # Generate mind map JSON from sources
@@ -392,6 +395,7 @@ class BaseClient:
     AUDIO_FORMAT_BRIEF = constants.AUDIO_FORMAT_BRIEF
     AUDIO_FORMAT_CRITIQUE = constants.AUDIO_FORMAT_CRITIQUE
     AUDIO_FORMAT_DEBATE = constants.AUDIO_FORMAT_DEBATE
+    AUDIO_FORMAT_IMMERSIVE = constants.AUDIO_FORMAT_IMMERSIVE
     AUDIO_LENGTH_SHORT = constants.AUDIO_LENGTH_SHORT
     AUDIO_LENGTH_DEFAULT = constants.AUDIO_LENGTH_DEFAULT
     AUDIO_LENGTH_LONG = constants.AUDIO_LENGTH_LONG
@@ -1025,6 +1029,7 @@ class BaseClient:
         _server_retry: int = 0,
         *,
         retry_server_errors: bool = True,
+        single_attempt: bool = False,
     ) -> Any:
         """Execute an RPC call and return the extracted result.
 
@@ -1036,7 +1041,11 @@ class BaseClient:
         Ambiguous server responses are replayed only for explicitly allowlisted
         read-only RPCs; mutation and unknown RPC IDs fail closed even when
         retry_server_errors=True. Connection-not-established retries remain safe.
+        Set single_attempt for best-effort reads that cannot wait for backoff
+        or interactive authentication recovery.
         """
+        if single_attempt:
+            retry_server_errors = False
         retry_server_errors = retry_server_errors and rpc_id in _REPLAY_SAFE_READ_RPCS
         if self._cdp_rpc_transport_enabled():
             return self._call_rpc_via_cdp(
@@ -1088,6 +1097,8 @@ class BaseClient:
             return result
 
         except httpx.HTTPStatusError as e:
+            if single_attempt:
+                raise
             # Retry on transient server errors (5xx, 429) with exponential backoff.
             # Rate limits have a separate ceiling so external schedulers can own
             # retry policy without disabling safe connection or 5xx retries.
@@ -1131,6 +1142,8 @@ class BaseClient:
             pass
 
         except RETRYABLE_CONNECT_ERRORS as e:
+            if single_attempt:
+                raise
             # Connection never established → the server never received the
             # request, so retrying is always safe (even for mutating RPCs).
             # Read/write timeouts are intentionally excluded; see
@@ -1189,6 +1202,8 @@ class BaseClient:
             raise
 
         except AuthenticationError:
+            if single_attempt:
+                raise
             # RPC Error 16 - fall through to auth recovery below
             pass
 
