@@ -89,7 +89,7 @@ def test_unprotectable_name_offers_a_working_name(monkeypatch, capsys, name):
     choice = main._choose_storage_mode(name, None)
     assert choice.mode == "protected" and choice.asked and choice.is_new
     assert choice.rename_to == {"john@work.com": "john-work.com", "my work": "my-work"}[name]
-    assert "can't be used with protected storage" in capsys.readouterr().out
+    assert "can't be used with protected storage" in " ".join(capsys.readouterr().out.split())
 
 
 def test_unprotectable_name_can_stay_plain_under_its_own_name(monkeypatch):
@@ -103,13 +103,13 @@ def test_unprotectable_name_but_keystore_locked_falls_back_to_plain(monkeypatch,
     monkeypatch.setattr(f"{ST}.keystore_available", lambda: False)
     choice = main._choose_storage_mode("my work", None)
     assert choice == main.StorageChoice("file", False, True)
-    assert "keystore isn't available" in capsys.readouterr().out
+    assert "keystore isn't available" in " ".join(capsys.readouterr().out.split())
 
 
 def test_unprotectable_name_with_no_usable_suggestion_is_plain_without_asking(monkeypatch, capsys):
     _never_ask(monkeypatch)
     assert main._choose_storage_mode("@@@", None) == main.StorageChoice("file", False, True)
-    assert "can't be used for protected storage" in capsys.readouterr().out
+    assert "can't be used for protected storage" in " ".join(capsys.readouterr().out.split())
 
 
 def test_unprotectable_name_non_interactive_stays_plain_silently(monkeypatch):
@@ -128,7 +128,7 @@ def test_picked_protected_but_keystore_locked_falls_back_unrecorded(monkeypatch,
     _answer(monkeypatch, 1)
     monkeypatch.setattr(f"{ST}.keystore_available", lambda: False)
     assert main._choose_storage_mode("work", None) == main.StorageChoice("file", False, True)
-    assert "keystore isn't available" in capsys.readouterr().out
+    assert "keystore isn't available" in " ".join(capsys.readouterr().out.split())
 
 
 # --- the real prompt (no typer.prompt stub) -----------------------------------
@@ -188,14 +188,16 @@ def test_flag_protected_with_locked_keystore_fails_loudly(monkeypatch):
 def test_flag_protected_with_unprotectable_name_fails_and_suggests_a_name(capsys):
     with pytest.raises(typer.Exit):
         main._choose_storage_mode("john@work.com", "protected")
-    assert "--profile john-work.com" in capsys.readouterr().out
+    assert "--profile john-work.com" in " ".join(capsys.readouterr().out.split())
 
 
 def test_flag_contradicting_existing_profile_fails(capsys):
     AuthManager("work").save_profile(cookies={"SID": "w"}, email="w@example.com")
     with pytest.raises(typer.Exit):
         main._choose_storage_mode("work", "protected")
-    assert "nlm auth storage set protected --profile work" in capsys.readouterr().out
+    assert "nlm auth storage set protected --profile work" in " ".join(
+        capsys.readouterr().out.split()
+    )
     assert get_auth_storage_mode("work") == "file"
 
 
