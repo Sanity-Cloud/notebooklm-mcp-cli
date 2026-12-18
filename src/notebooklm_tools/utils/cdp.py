@@ -1325,6 +1325,13 @@ def launch_chrome(
     _chrome_port = port if _chrome_process else None
     if _chrome_process is not None:
         _write_port_map(port, profile_name, _chrome_process.pid)
+        if not headless:
+            # Interactive launches: open NotebookLM via CDP so the login target
+            # is the first visible page (ported from the profile-lifecycle
+            # hardening on fix/cdp-profile-lifecycle-20260917).
+            debugger_url = get_debugger_url(port, tries=15, timeout=1)
+            if debugger_url:
+                ensure_notebooklm_page(port)
     return _chrome_process is not None
 
 
@@ -1476,6 +1483,16 @@ def get_pages_by_cdp_url(cdp_http_url: str) -> list[dict]:
         return []
 
 
+def _is_reusable_startup_page(url: str) -> bool:
+    """True for Chrome's default first page (blank / new-tab), which we can navigate."""
+    normalized = (url or "").strip().rstrip("/")
+    return normalized in {
+        "about:blank",
+        "chrome://newtab",
+        "chrome://new-tab-page",
+    }
+
+
 def find_or_create_notebooklm_page_by_cdp_url(cdp_http_url: str) -> dict | None:
     """Find an existing NotebookLM page or create one on a given CDP endpoint."""
     pages = get_pages_by_cdp_url(cdp_http_url)
@@ -1515,7 +1532,7 @@ def find_or_create_notebooklm_page_by_cdp_url(cdp_http_url: str) -> dict | None:
     _logger.debug("Falling back to reusing a blank existing page.")
     for page in pages:
         url = page.get("url", "")
-        if url in ("about:blank", "chrome://newtab/"):
+        if _is_reusable_startup_page(url):
             ws_url = _normalize_ws_url(page.get("webSocketDebuggerUrl"))
             if ws_url:
                 _logger.debug("Reusing page with url %s", url)
@@ -1528,6 +1545,11 @@ def find_or_create_notebooklm_page_by_cdp_url(cdp_http_url: str) -> dict | None:
 def find_or_create_notebooklm_page(port: int = CDP_DEFAULT_PORT) -> dict | None:
     """Find an existing NotebookLM page or create a new one."""
     return find_or_create_notebooklm_page_by_cdp_url(_cdp_http_base(port))
+
+
+def ensure_notebooklm_page(port: int = CDP_DEFAULT_PORT) -> dict | None:
+    """Open or reuse a NotebookLM page so it is the first visible login window."""
+    return find_or_create_notebooklm_page(port)
 
 
 @contextlib.contextmanager
@@ -1872,6 +1894,11 @@ def _kill_stale_nlm_browsers() -> None:
                 _logger.debug(f"Killing stale NLM browser process {pid} on port {port_str}")
                 _kill_process(pid)
                 _clear_port_map(int(port_str))
+
+
+def cleanup_stale_cdp_port_map() -> None:
+    """Kill mapped NLM browsers whose CDP endpoints are no longer responsive."""
+    _kill_stale_nlm_browsers()
 
 
 def _clear_managed_profile_directory(profile_name: str, profile_dir: Path) -> None:
