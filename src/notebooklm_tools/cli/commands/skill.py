@@ -920,6 +920,7 @@ def _print_upload_skill_notice() -> None:
             console.print(
                 f"[yellow]⚠  Last successfully recorded local ZIP: v{packaged_ver}; "
                 f"current CLI: v{__version__}. Failed packaging attempts are not recorded. "
+                f"Claude Desktop Chat/Cowork, claude.ai, and the Gemini app are not updated locally. "
                 f"Run 'nlm skill package' and re-upload.[/yellow]"
             )
             return
@@ -930,8 +931,8 @@ def _print_upload_skill_notice() -> None:
         return
 
     console.print(
-        "[dim]Note: Claude Desktop Chat/Cowork and claude.ai do not read local skill folders — "
-        "run 'nlm skill package' and upload nlm-skill.zip in Customize → Skills → Add.[/dim]"
+        "[dim]Note: Claude Desktop Chat/Cowork, claude.ai, and Gemini app do not read local skill folders — "
+        f"run 'nlm skill package' and upload nlm-skill-v{__version__}.zip in Customize → Skills → Add.[/dim]"
     )
 
 
@@ -967,19 +968,19 @@ def update(
     package_zip: bool = typer.Option(
         False,
         "--package",
-        help="Also rebuild nlm-skill.zip for Claude Desktop Chat/Cowork and claude.ai",
+        help="Also rebuild nlm-skill-v<version>.zip for Claude Desktop / claude.ai / Gemini app",
     ),
 ) -> None:
     """
     Update outdated local skills to the current version.
 
-    Note: Claude Desktop Chat/Cowork and claude.ai load uploaded account skills,
-    not local folders. Pass --package (or run 'nlm skill package') to rebuild
-    nlm-skill.zip for manual re-upload.
+    Note: Claude Desktop Chat/Cowork, claude.ai, and the Gemini app load uploaded
+    account skills, not local folders. Pass --package (or run 'nlm skill package')
+    to rebuild nlm-skill-v<version>.zip for manual re-upload.
 
     Examples:
         nlm skill update              # Update all outdated local skills
-        nlm skill update --package    # Also rebuild nlm-skill.zip for Claude upload
+        nlm skill update --package    # Also rebuild the versioned zip for Claude / Gemini upload
         nlm skill update claude-code  # Update just Claude Code
     """
     if tool and tool not in TOOL_CONFIGS:
@@ -1078,14 +1079,17 @@ def show() -> None:
 @app.command("package")
 def package(
     output: Path | None = typer.Option(  # noqa: B008
-        None, "--output", "-o", help="Folder to save nlm-skill.zip in (default: ~/Downloads)"
+        None,
+        "--output",
+        "-o",
+        help="Folder to save nlm-skill-v<version>.zip in (default: ~/Downloads)",
     ),
 ) -> None:
     """
-    Create nlm-skill.zip to upload to Claude Desktop or claude.ai.
+    Create nlm-skill-v<version>.zip to upload to Claude Desktop, claude.ai, or the Gemini app.
 
-    Chat and Cowork in Claude Desktop (and claude.ai) only use skills uploaded
-    through Customize > Skills > Add.
+    Chat and Cowork in Claude Desktop, claude.ai, and the Gemini app only use
+    skills uploaded through Customize > Skills > Add.
 
     Examples:
         nlm skill package

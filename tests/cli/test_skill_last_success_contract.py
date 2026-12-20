@@ -68,7 +68,7 @@ def test_cli_package_failure_does_not_claim_new_success_after_old_receipt(tmp_pa
     assert "receipt was not recorded" in result.output
     assert "Do not treat that older ZIP as this new package" in " ".join(result.output.split())
     assert "Saved:" not in result.output
-    assert (tmp_path / "new" / "nlm-skill.zip").exists()
+    assert (tmp_path / "new" / sp.zip_filename()).exists()
 
 
 def test_old_successful_receipt_is_not_cloud_or_latest_attempt_claim(tmp_path, monkeypatch):
