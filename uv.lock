@@ -893,7 +893,7 @@ wheels = [
 
 [[package]]
 name = "notebooklm-mcp-cli"
-version = "0.20.3"
+version = "0.21.3"
 source = { editable = "." }
 dependencies = [
     { name = "cryptography" },

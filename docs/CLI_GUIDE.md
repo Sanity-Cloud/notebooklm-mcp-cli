@@ -171,8 +171,9 @@ nlm infographic create <notebook> --orientation landscape --style professional -
 nlm comic create <notebook> --style watercolor --length medium --orientation portrait --confirm
 nlm comic create <notebook> --style fantasy --length one_page --focus "Time travel heist" --confirm
 
-# Interactive site / HTML web app (takes 2-5 minutes; cannot be edited in place)
-nlm site create <notebook> --focus "Detailed creative UX brief..." --confirm
+# Sites (native Studio tile; takes 2-5 min; --focus is optional; no in-place edit)
+nlm site create <notebook> --confirm                                           # Auto-designed site
+nlm site create <notebook> --focus "Detailed creative UX brief..." --confirm   # Custom interactive app
 nlm create site <notebook> --focus "Detailed creative UX brief..." --language es --confirm
 nlm data-table create <notebook> "Sales by region" --confirm
 ```
@@ -208,7 +209,7 @@ nlm download data-table <notebook> --id <artifact-id> --output data.csv
 nlm download quiz <notebook> --id <artifact-id> --format html --output quiz.html
 nlm download flashcards <notebook> --id <artifact-id> --format markdown --output cards.md
 
-# Download every completed artifact into a per-notebook folder
+# Download every completed artifact into a per-notebook folder (Sites export as .html)
 nlm download all <notebook> --output-dir ./exports
 nlm download all --all-notebooks --output-dir ./exports --skip-existing
 ```
@@ -245,13 +246,15 @@ nlm research import <notebook> <task-id> --timeout 600     # Custom timeout (def
 nlm research import <notebook> <task-id> --cited-only      # Import cited deep research sources
 ```
 
-### Studio Status
+### Studio Status & Rename
 
 ```bash
-nlm studio status <notebook>           # Check artifact generation status
-nlm studio status <notebook> --artifact-id <id>  # Poll one artifact
+nlm studio status <notebook>                          # Check artifact generation status
+nlm studio status <notebook> --artifact-id <id>       # Poll one artifact
+nlm studio status <notebook> --artifact-id <id> --full [--json]  # Details (for Sites: prompt, source_ids, site_language, artifact_url)
 nlm studio status <notebook> --json --mcp-compatible  # MCP-shaped paginated JSON
-nlm video list <notebook>               # List video artifacts only
+nlm studio rename <artifact-id> "New Title"           # Rename artifact (verb-first: nlm rename studio)
+nlm video list <notebook>                             # List video artifacts only
 nlm studio delete <notebook> <artifact-id> --confirm  # Delete artifact
 ```
 
@@ -263,12 +266,16 @@ uses lean fields by default, and limits the response to 20 artifacts. Add
 ### Sharing
 
 ```bash
-nlm share status <notebook>                    # View sharing settings
-nlm share public <notebook>                    # Enable public link
-nlm share private <notebook>                   # Disable public link
-nlm share invite <notebook> email@example.com  # Invite viewer
-nlm share invite <notebook> email --role editor  # Invite editor
+nlm share status <notebook>                             # View sharing settings
+nlm share status <notebook> --artifact-id <artifact-id> # Include direct artifact_url (e.g. a Site)
+nlm share public <notebook>                             # Enable public link
+nlm share public <notebook> --artifact-id <artifact-id> # Enable + print direct artifact_url
+nlm share private <notebook>                            # Disable public link
+nlm share invite <notebook> email@example.com           # Invite viewer
+nlm share invite <notebook> email --role editor --artifact-id <artifact-id>
 ```
+
+> For Sites, Gemini Notebook does not offer standalone public site hosting. Sharing uses the notebook's permissions (exposing the whole notebook and sources); download and host the `.html` independently for private or standalone sharing.
 
 ### Batch Operations
 
@@ -384,12 +391,11 @@ nlm install skill claude-code
 nlm list skills
 ```
 
-**Gemini CLI, Codex, and other agent CLIs** all install to `~/.agents/skills/nlm-skill/` (`.agents/skills/` at project level). These three targets are interchangeable aliases:
+**Codex, ChatGPT desktop, and other agent CLIs** all install to `~/.agents/skills/nlm-skill/` (`.agents/skills/` at project level). These targets are interchangeable aliases:
 
 ```bash
 nlm skill install agents      # Generic name
 nlm skill install codex       # Alias for OpenAI Codex CLI
-nlm skill install gemini-cli  # Alias for Google Gemini CLI
 ```
 
 **Alef Agent** (CLI target `alef-agent`) is separate: it installs under `~/.alef-agent/workspace/skills/nlm-skill/` with tool-specific skill frontmatter, not under `.agents/skills/`.
@@ -398,7 +404,7 @@ nlm skill install gemini-cli  # Alias for Google Gemini CLI
 nlm skill install alef-agent
 ```
 
-**Supported Tools:** `claude-code`, `cursor`, `agents`, `gemini-cli`, `codex`, `opencode`, `antigravity`, `cline`, `openclaw`, `alef-agent`, `other`
+**Supported Tools:** `claude-code`, `cursor`, `agents`, `codex`, `opencode`, `antigravity`, `cline`, `openclaw`, `alef-agent`, `other`
 
 **Claude Desktop Chat/Cowork and claude.ai** only load skills uploaded to your
 Claude account, not local skill folders (the desktop app's **Code** tab is
@@ -425,12 +431,12 @@ nlm setup add github-copilot    # Direct command: Configure current workspace (.
 nlm setup add claude-desktop    # Configure detected Claude Desktop profile(s)
 nlm setup add claude-desktop --profile 3p  # Select Relay AI / 3P explicitly
 nlm setup remove claude-desktop --profile regular  # Remove from regular explicitly
-nlm setup add gemini            # Write ~/.gemini/settings.json
+nlm setup add gemini-app        # Guided Local MCP setup for Gemini desktop app
 nlm setup add cursor            # Write ~/.cursor/mcp.json
 nlm setup add windsurf          # Write mcp_config.json
 nlm setup add json              # Generate JSON config for any tool
 
-nlm setup remove gemini         # Remove from Gemini CLI
+nlm setup remove cursor         # Remove from Cursor
 
 nlm setup list                  # Show all clients and config status
 ```
@@ -488,7 +494,7 @@ configurations and installed skills, presenting a checklist grouped into
   safely refuses to modify it and prints the exact path with instructions for
   manual removal.
 
-**Supported Clients:** `claude-code`, `claude-desktop`, `gemini`, `github-copilot`, `cursor`, `windsurf`, `cline`, `antigravity`, `codex`, `opencode`
+**Supported Clients:** `claude-code`, `claude-desktop`, `gemini-app` (guided), `github-copilot`, `cursor`, `windsurf`, `cline`, `antigravity`, `codex`, `opencode`
 
 **For unsupported tools:** Choose **Copy MCP setup for a tool not listed** in `nlm setup`. It copies the standard snippet (full path to `notebooklm-mcp`) to the clipboard; **Advanced options** cover the other formats. `nlm setup add json` also generates a snippet directly. Choose between uvx or regular mode, full path or command name, and whether to include the `mcpServers` wrapper. The result is printed and can be copied to clipboard.
 

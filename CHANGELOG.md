@@ -7,6 +7,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.21.3] - 2026-12-24
+
+### Added
+
+- **Gemini desktop app guided Local MCP setup:** Added **Gemini desktop app** under **Manual setup** in `nlm setup` → **Add the MCP** (and directly via `nlm setup add gemini-app`, `gemini-desktop`, or `gemini`). Prints step-by-step instructions (`Customize > Connectors > click "+ Custom"` → `Local MCP`), supports any connector name (`GeminiNotebookMCP` suggested), resolves and copies the full Mac or Windows `notebooklm-mcp` path to the clipboard, highlights **Allow full file access**, and generates the universal Gemini skill zip (`Customize > Skills > Add`) directly on confirmation without extra prompts.
+- **Wizard UX improvements:** Moved **Already connected** tools to the bottom of the connect picker in green text so actionable tools and **Manual setup** appear first.
+- **README demos:** Added the Comic Overviews video as the first entry in the demo section.
+
+### Removed
+
+- **Gemini CLI support:** Removed Gemini CLI from `nlm setup`, `nlm skill`, `nlm doctor`, and documentation to avoid confusion with the Gemini desktop app and drop maintenance for the retired CLI.
+
+### Fixed
+
+- **CDP login streamed metadata extraction (#456, #457):** `extract_cookies_from_page()` now waits briefly (up to a 10-second grace period or `document.readyState == "complete"`) for streamed account email (`oPEP7c`) and build label (`cfb2h`) chunks to arrive after the CSRF token and valid cookies, re-validates on page completion, bounds the CDP readiness check timeout, and preserves the valid authenticated snapshot on timeout or disconnect. Thanks to [@Nihiliaan](https://github.com/Nihiliaan) for reporting, implementing, and live-verifying the fix.
+
+## [0.21.2] - 2026-12-21
+
+### Security
+
+- **Pipeline deletion bypass and Studio confirmation gates (Medium, CVSS 6.4).** Removed `notebook_delete` from pipeline actions and rejected it across pipeline creation, inspection, and execution (including pre-existing YAML files on disk) so irreversible notebook deletion can only occur via `notebook_delete(confirm=True)` or `batch(action="delete", confirm=True)`. Added defense-in-depth `confirm=True` enforcement to `services.notebooks.delete_notebook`, `pipeline(action="run")` for pipelines containing Studio generation steps, and `batch(action="studio")`, blocked guided-only Studio formats (`interactive_report`, `report_format="Interactive"`, `audio_format="immersive"`) in batch/pipeline, and required `overwrite=True` before `pipeline(action="create")` replaces an existing user pipeline. See [GHSA-ffp8-f3rp-pf5j](https://github.com/jacob-bd/gemini-notebook-mcp-cli/security/advisories/GHSA-ffp8-f3rp-pf5j).
+- **MCP notebook sharing confirmation gates (Medium, CVSS 5.4).** Added `confirm=True` enforcement to `notebook_share_public(is_public=True)` and `notebook_share_invite` (at both MCP and service layers), matching `notebook_share_batch`. Unconfirmed calls validate parameters and return a `confirmation_required` preview with zero RPC calls; disabling public access (`is_public=False`) remains friction-free. See [GHSA-8g5h-fm8g-w8jj](https://github.com/jacob-bd/gemini-notebook-mcp-cli/security/advisories/GHSA-8g5h-fm8g-w8jj).
+- **MCP local file upload confirmation and sensitive-path protection (Medium, CVSS 5.3).** Added `confirm=True` enforcement to MCP `source_add(source_type="file")` (returning the canonical resolved path, filename, extension, and size for user approval before reading or uploading; URL, text, Drive, and CLI flows remain unchanged). Added an always-on sensitive-directory and system-path denylist (`.ssh`, `.aws`, `.gnupg`, `.config`, `.notebooklm-mcp-cli`, `/etc`, `.env*`, etc.) checked on canonical resolved paths, fixed `NOTEBOOKLM_ALLOWED_FILE_DIRS` whitespace trimming and case-insensitive containment, eliminated the double-resolve TOCTOU gap, and added a startup warning when HTTP/SSE transport runs without `NOTEBOOKLM_ALLOWED_FILE_DIRS`. See [GHSA-q745-47p7-xv6p](https://github.com/jacob-bd/gemini-notebook-mcp-cli/security/advisories/GHSA-q745-47p7-xv6p).
+- **Updated `SECURITY.md`:** Updated supported versions to `0.21.x` and clarified the MCP `confirm=True` human-in-the-loop threat model and filesystem isolation options.
+
+### Credits
+
+Thanks to [@muyeyy](https://github.com/muyeyy) for privately reporting all three MCP confirmation and file-upload security advisories.
+
+## [0.21.1] - 2026-12-21
+
+### Security
+
+- **High severity (CVSS 7.0)**. Versions 0.14.0 through 0.21.0 could run Python code from an untrusted project when the CLI or MCP server started its credential helper. This could expose the key protecting a saved Google login. File mode could also start the helper when checking whether to offer protection. The helper now runs in isolation outside the project's working directory. See [GHSA-q56g-hvqw-f948](https://github.com/jacob-bd/gemini-notebook-mcp-cli/security/advisories/GHSA-q56g-hvqw-f948).
+- **Protected login now stops if protection is unavailable.** The CLI checks before opening the browser or importing a cookie file and verifies the storage mode again before saving. MCP credential saves stop if the requested mode conflicts with the profile's saved mode.
+
+### Credits
+
+Thanks to Aman Verma (WSU, [@amanverma-wsu](https://github.com/amanverma-wsu)), Swarn Priya (WSU, [@swarnpriya](https://github.com/swarnpriya)), Peng Gao (VT, [@gaopeng32](https://github.com/gaopeng32)), and Basavesh Ammanaghatta Shivakumar (WSU, [@basavesh](https://github.com/basavesh)) for privately reporting this vulnerability.
+
+## [0.21.0] - 2026-12-20
+
+### Added
+
+- **Native Sites Studio artifact alignment (`site`):**
+  - **Optional prompt support:** Removed the required-prompt gate in `services/studio.py`, `nlm site create`, `nlm create site`, and MCP `studio_create(artifact_type="site")` so Sites match Gemini Notebook's native **Sites** Studio tile (`aria-required="false"`). Leave `--focus` / `focus_prompt` empty for an auto-designed Site, or pass a creative brief for custom interactive apps.
+  - **Full "View prompt and sources" details (`site_language` + terminal Details block):** Extracted `site_language` (`artifact[24][5][2]`) into `studio_status`, `ArtifactInfo`, and `JsonFormatter`. Updated `TableFormatter` (`nlm studio status --full`) to fall back to `artifact_url` in the URL column and print a clean, Rich-escaped **Details** block with untruncated `URL`, `Prompt`, `Sources`, `Language`, and `Filename`.
+  - **Full Studio lifecycle parity & documentation:** Verified and documented Sites creation (with and without prompt), inspecting prompt/sources/language/filename/direct link, renaming (`nlm studio rename` / `studio_status(action="rename")`), downloading (`nlm download site` and `nlm download all --types site`), sharing direct `artifact_url` links (`nlm share ... --artifact-id`), and deleting across CLI docs, MCP guides, `API_REFERENCE.md`, `MCP_CLI_TEST_PLAN.md`, and bundled `SKILL.md` / reference guides.
+
+### Fixed
+
+- **Clean errors for bad cookie files in `nlm login --manual --file`:** Directories, non-UTF-8/binary files, and unreadable files now raise clean `AuthenticationError` messages with hints instead of raw tracebacks, and UTF-8 BOM files (such as Windows Notepad exports) parse cleanly while preserving pipe input (`--file <(pbpaste)`, `/dev/stdin`). Thanks to [@vinilpolepalli](https://github.com/vinilpolepalli) for contributing the fix ([#454](https://github.com/jacob-bd/gemini-notebook-mcp-cli/pull/454)).
+- **Type-10 metadata guard & Rich markup safety:** Restricted type-10 `site_options` parsing strictly to `site` artifacts (preventing non-site Excel/file exports from reading bogus prompt/language fields) and escaped all `TableFormatter` cells and `None` fields cleanly.
+
 ## [0.20.3] - 2026-12-18
 
 ### Fixed
