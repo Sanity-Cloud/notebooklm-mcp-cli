@@ -10,7 +10,7 @@
 
 A CLI (`nlm`), MCP server (`notebooklm-mcp`), and bundled AI skill for Google's Gemini Notebook (formerly NotebookLM).
 
-Use it from your terminal or plug it into Claude, Codex, Gemini CLI, Cursor, Windsurf, and other AI tools. You can create and manage notebooks, add sources (URLs, YouTube, files, Google Drive), run Web and Drive research, chat with cited answers, and share notebooks or individual artifacts. It also generates and downloads every Studio format: Audio and Immersive Audio Overviews (`.m4a` and visualizer `.mp4`), Video Overviews, Slide Decks, Infographics, Reports, Interactive Reports, Interactive Sites, Comics, Mind Maps, Data Tables, Quizzes, and Flashcards.
+Use it from your terminal or plug it into Claude, Codex, Antigravity, Gemini desktop app, Cursor, Windsurf, and other AI tools. You can create and manage notebooks, add sources (URLs, YouTube, files, Google Drive), run Web and Drive research, chat with cited answers, and share notebooks or individual artifacts. It also generates and downloads every Studio format: Audio and Immersive Audio Overviews (`.m4a` and visualizer `.mp4`), Video Overviews, Slide Decks, Infographics, Reports, Interactive Reports, Interactive Sites, Comics, Mind Maps, Data Tables, Quizzes, and Flashcards.
 
 > **Note:** Personal/consumer accounts are tested regularly. Gemini Notebook Enterprise support is experimental. The documented `notebook.cloud.google.com` host has been live-verified with a project-qualified `global` deployment; other Enterprise host variants may need extra validation.
 
@@ -27,9 +27,9 @@ Real workflows, start to finish. The newest videos are first, then the demo that
 
 ### Set up and connect
 
-| **Claude Cowork & Interactive Reports** | **Setup** | **Local AI** | **Any AI client** |
+| **Comic Overviews** | **Claude Cowork & Interactive Reports** | **Setup** | **Local AI** |
 | :---: | :---: | :---: | :---: |
-| [![Claude takes over Gemini Notebook](https://img.youtube.com/vi/UXxqTpNNGt0/mqdefault.jpg)](https://www.youtube.com/watch?v=UXxqTpNNGt0)<br>**Watch Claude take over**<br><sub>The full build, start to finish<br>22 min</sub> | [![Set up the MCP server](https://img.youtube.com/vi/5tOUilBTJ3Q/mqdefault.jpg)](https://www.youtube.com/watch?v=5tOUilBTJ3Q)<br>**Set up the server**<br><sub>Wizard, doctor, and mcpb<br>16 min</sub> | [![Use LM Studio with your notebook](https://img.youtube.com/vi/OmtvmPBQzkM/mqdefault.jpg)](https://www.youtube.com/watch?v=OmtvmPBQzkM)<br>**Use LM Studio locally**<br><sub>A local model, same notebook<br>8 min</sub> | [![ChatGPT, Grok, Gemini and more](https://img.youtube.com/vi/7aHDbkr-l_E/mqdefault.jpg)](https://www.youtube.com/watch?v=7aHDbkr-l_E)<br>**ChatGPT, Grok, Gemini and more**<br><sub>One server, many front ends<br>15 min</sub> |
+| [![Don't use Gemini Notebook Comics until you watch this](https://img.youtube.com/vi/yLJouqrBfh4/mqdefault.jpg)](https://www.youtube.com/watch?v=yLJouqrBfh4)<br>**Gemini Notebook Comics**<br><sub>Don't use Comics until you watch this<br>9 min</sub> | [![Claude takes over Gemini Notebook](https://img.youtube.com/vi/UXxqTpNNGt0/mqdefault.jpg)](https://www.youtube.com/watch?v=UXxqTpNNGt0)<br>**Watch Claude take over**<br><sub>The full build, start to finish<br>22 min</sub> | [![Set up the MCP server](https://img.youtube.com/vi/5tOUilBTJ3Q/mqdefault.jpg)](https://www.youtube.com/watch?v=5tOUilBTJ3Q)<br>**Set up the server**<br><sub>Wizard, doctor, and mcpb<br>16 min</sub> | [![Use LM Studio with your notebook](https://img.youtube.com/vi/OmtvmPBQzkM/mqdefault.jpg)](https://www.youtube.com/watch?v=OmtvmPBQzkM)<br>**Use LM Studio locally**<br><sub>A local model, same notebook<br>8 min</sub> |
 
 ### Create and automate
 
@@ -39,9 +39,9 @@ Real workflows, start to finish. The newest videos are first, then the demo that
 
 ### More demos
 
-| **Perplexity** | **How it works** | **Overview** |
-| :---: | :---: | :---: |
-| [![Connect Perplexity to NotebookLM](https://img.youtube.com/vi/BCKlDNg-qxs/mqdefault.jpg)](https://www.youtube.com/watch?v=BCKlDNg-qxs)<br>**Connect Perplexity to NotebookLM**<br><sub>See what happens with MCP access<br>10 min</sub> | [![NotebookLM has no API. So I built one.](https://img.youtube.com/vi/ZQBQigFK-E8/mqdefault.jpg)](https://www.youtube.com/watch?v=ZQBQigFK-E8)<br>**NotebookLM has no API. So I built one.**<br><sub>The story behind the CLI and server<br>12 min</sub> | [![Automate research and content creation](https://img.youtube.com/vi/d-PZDQlO4m4/mqdefault.jpg)](https://www.youtube.com/watch?v=d-PZDQlO4m4)<br>**Automate research and content creation**<br><sub>The original end-to-end overview<br>16 min</sub> |
+| **Any AI client** | **Perplexity** | **How it works** | **Overview** |
+| :---: | :---: | :---: | :---: |
+| [![ChatGPT, Grok, Gemini and more](https://img.youtube.com/vi/7aHDbkr-l_E/mqdefault.jpg)](https://www.youtube.com/watch?v=7aHDbkr-l_E)<br>**ChatGPT, Grok, Gemini and more**<br><sub>One server, many front ends<br>15 min</sub> | [![Connect Perplexity to NotebookLM](https://img.youtube.com/vi/BCKlDNg-qxs/mqdefault.jpg)](https://www.youtube.com/watch?v=BCKlDNg-qxs)<br>**Connect Perplexity to NotebookLM**<br><sub>See what happens with MCP access<br>10 min</sub> | [![NotebookLM has no API. So I built one.](https://img.youtube.com/vi/ZQBQigFK-E8/mqdefault.jpg)](https://www.youtube.com/watch?v=ZQBQigFK-E8)<br>**NotebookLM has no API. So I built one.**<br><sub>The story behind the CLI and server<br>12 min</sub> | [![Automate research and content creation](https://img.youtube.com/vi/d-PZDQlO4m4/mqdefault.jpg)](https://www.youtube.com/watch?v=d-PZDQlO4m4)<br>**Automate research and content creation**<br><sub>The original end-to-end overview<br>16 min</sub> |
 
 ## ⚡ Quick Start
 
@@ -81,7 +81,7 @@ Gemini Notebook — no config files to edit. Pick an option with the arrow keys:
 
 - **Esc** goes back from any screen (and quits from the main menu).
 - Every file is **backed up** to `~/.notebooklm-mcp-cli/backups/` before it is changed.
-- **Connects to:** Claude Code, Claude Desktop (regular and Relay AI / 3P), Codex CLI / ChatGPT desktop app, Gemini CLI, Cursor, Windsurf, Cline, Antigravity, GitHub Copilot (VS Code), and OpenCode. The skill also installs for Hermes and OpenClaw.
+- **Connects to:** Claude Code, Claude Desktop (regular and Relay AI / 3P), Codex CLI / ChatGPT desktop app, Gemini desktop app (guided Local MCP), Cursor, Windsurf, Cline, Antigravity, GitHub Copilot (VS Code), and OpenCode. The skill also installs for Hermes and OpenClaw.
 - **Claude Desktop Chat & Cowork, claude.ai, and Gemini app:** these only use skills uploaded to your account. In **Add the skill**, select **Claude Desktop / claude.ai / Gemini app** — the wizard saves one universal `~/Downloads/nlm-skill-v<version>.zip` and shows where to upload it (**Customize → Skills → Add**). Or run `nlm skill package`.
 - **Claude Desktop:** fully quit it (Cmd+Q) before connecting — it can overwrite its settings while open, so the wizard refuses to write until it's closed.
 - **Scripts and CI:** every option has a direct command — `nlm setup add <tool>`, `nlm setup remove <tool>`, `nlm setup list`, `nlm skill install <tool>`. See [MCP Configuration](#mcp-configuration).
@@ -233,7 +233,7 @@ After upgrading, restart your AI tool to reconnect to the updated MCP server:
 
 - **Claude Code:** Restart the application, or use `/mcp` to reconnect
 - **Cursor:** Restart the application
-- **Gemini CLI:** Restart the CLI session
+- **Antigravity:** Restart the application or reconnect MCP servers
 
 <details>
 <summary><strong>Upgrading from Legacy Versions (separate <code>notebooklm-cli</code> / <code>notebooklm-mcp-server</code> packages)</strong></summary>
@@ -464,6 +464,7 @@ nlm setup add codex                         # Codex CLI / ChatGPT desktop
 nlm setup add github-copilot --scope user   # VS Code user profile
 nlm setup add github-copilot                # Current workspace
 nlm setup add claude-desktop --profile 3p   # Relay AI / Claude 3P
+nlm setup add gemini-app                    # Guided Local MCP setup for Gemini desktop app
 nlm setup list                              # Show MCP configuration status
 ```
 
@@ -492,7 +493,7 @@ first.
 
 You can also manage skills directly. Supported local skill targets include
 **Cline**, **Antigravity**, **OpenClaw**, **Hermes**, **Codex**, **OpenCode**,
-**Claude Code**, and **Gemini CLI**.
+and **Claude Code**.
 
 ```bash
 # Install skill files
@@ -562,11 +563,10 @@ For tools that use JSON config, point them to uvx:
 
 > **Tip:** Run `nlm setup add json` for an interactive wizard that generates the right JSON snippet for your tool.
 
-**Claude Code / Gemini CLI** support adding MCP servers via their own CLI:
+**Claude Code** supports adding MCP servers via its own CLI:
 
 ```bash
 claude mcp add --scope user gemini-notebook-mcp notebooklm-mcp
-gemini mcp add --scope user gemini-notebook-mcp notebooklm-mcp
 ```
 
 **Cursor / Windsurf** resolve commands from your `PATH`, so the command name is enough:
@@ -629,7 +629,7 @@ Find your path with: `which notebooklm-mcp`
 
 ## What You Can Do
 
-Simply chat with your AI tool (Claude Code, Cursor, Gemini CLI) using natural language. Here are some examples:
+Simply chat with your AI tool (Claude Code, Cursor, Antigravity, Gemini desktop app) using natural language. Here are some examples:
 
 ### Research & Discovery
 
@@ -761,25 +761,9 @@ Think of it as a chance to mentor an AI-assisted developer through code review. 
 
 ## Credits
 
-Special thanks to:
+A huge thank you to everyone who has contributed code, documentation, bug reports, ideas, and security reviews to this project.
 
-- **Le Anh Tuan** ([@latuannetnam](https://github.com/latuannetnam)) for contributing the HTTP transport, debug logging system, and performance optimizations.
-- **David Szabo-Pele** ([@davidszp](https://github.com/davidszp)) for the `source_get_content` tool and Linux auth fixes.
-- **saitrogen** ([@saitrogen](https://github.com/saitrogen)) for the research polling query fallback fix.
-- **devnull03** ([@devnull03](https://github.com/devnull03)) for multi-browser CDP authentication support (Arc, Brave, Edge, Chromium, Vivaldi, Opera).
-- **VooDisss** ([@VooDisss](https://github.com/VooDisss)) for multi-browser authentication improvements.
-- **codepiano** ([@codepiano](https://github.com/codepiano)) for the configurable DevTools timeout for the auth CLI.
-- **Tony Hansmann** ([@997unix](https://github.com/997unix)) for contributing the `nlm setup` and `nlm doctor` commands and CLI Guide documentation.
-- **Fabiana Furtado** ([@fabianafurtadoff](https://github.com/fabianafurtadoff)) for batch operations, cross-notebook query, pipelines, and smart select/tagging (PR #90).
-- **Amy-Ra-lph** ([@Amy-Ra-lph](https://github.com/Amy-Ra-lph)) for security hardening: TOCTOU-safe credential storage, sensitive cookie redaction from debug logs, and pinning all CI actions to full commit SHAs (PRs #205–207).
-- **Kyle Brodeur** ([@kylebrodeur](https://github.com/kylebrodeur)) for WSL2 authentication support with Windows Chrome integration (PR #138).
-- **Robiton** ([@Robiton](https://github.com/Robiton)) for enterprise Gemini Notebook support via configurable base URL (PR #114).
-- **pjeby** ([@pjeby](https://github.com/pjeby)) for connection pooling and fast startup improvements (PR #54).
-- **beausea** ([@beausea](https://github.com/beausea)) for making the interface language configurable via the `NOTEBOOKLM_HL` environment variable (PR #59).
-- **JumpLao** ([@JumpLao](https://github.com/JumpLao)) for extended audio, video, and image format support (PR #82).
-- **cbruyndoncx** ([@cbruyndoncx](https://github.com/cbruyndoncx)) for including `cited_text` passages in query output (PR #81).
-- **zxyasfas** ([@zxyasfas](https://github.com/zxyasfas)) for cited-only research import (PR #188).
-- **Serdar Akın** ([@SERDAR-AKIN](https://github.com/SERDAR-AKIN)) for the multi-probe `AuthHealthChecker` that fixes false `"stale"` reports for semi-stale cookies (PR #219).
+You can see all code contributors on the [GitHub Contributors page](https://github.com/jacob-bd/gemini-notebook-mcp-cli/graphs/contributors), and individual release and security credits are recorded in [CHANGELOG.md](CHANGELOG.md).
 
 ## Star History
 

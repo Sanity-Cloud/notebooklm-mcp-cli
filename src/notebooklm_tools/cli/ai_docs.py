@@ -108,7 +108,7 @@ nlm status artifacts <notebook>
 | `nlm slides` | Create and revise slide decks (create, revise) |
 | `nlm infographic` | Create infographics (create) |
 | `nlm comic` | Create and revise comics as PDF (create, revise) |
-| `nlm site` | Create interactive sites / HTML web apps (create) |
+| `nlm site` | Create Sites (interactive HTML web apps) (create) |
 | `nlm video` | Create video overviews (create) |
 | `nlm data-table` | Create data tables (create) |
 | `nlm share` | Manage notebook sharing (status, public, private, invite) |
@@ -538,18 +538,27 @@ nlm comic create <notebook-id> --style watercolor --length long --orientation po
 nlm create comic <notebook-id> --style watercolor --confirm
 ```
 
-#### Interactive Site (HTML Web App)
+#### Sites (Interactive HTML Web App)
+
+Matches Gemini Notebook's native **Sites** Studio artifact. `--focus` is optional: leave it empty to let Gemini Notebook design the Site automatically from your sources, or pass a custom brief.
 
 **Noun-First:**
 ```bash
+nlm site create <notebook-id> --confirm
 nlm site create <notebook-id> --focus "Detailed creative UX brief..." --confirm
 nlm site create <notebook-id> --focus "..." --language es --source-ids <id1,id2> --confirm
+nlm studio status <notebook-id> --artifact-id <site-id> --full  # View prompt & sources
+nlm studio rename <site-id> "New Title"                         # Rename Site
+nlm share status <notebook-id> --artifact-id <site-id>          # Direct share link
+nlm download site <notebook-id> --id <site-id>                  # Download HTML
+nlm download all <notebook-id>                                  # Download all artifacts incl. site (.html)
 # Takes 2-5 minutes. Generates a self-contained downloadable HTML app.
 # Cannot be edited in place: revisions rebuild from scratch with a full cumulative brief.
 ```
 
 **Verb-First:**
 ```bash
+nlm create site <notebook-id> --confirm
 nlm create site <notebook-id> --focus "Detailed creative UX brief..." --confirm
 ```
 
@@ -799,7 +808,7 @@ nlm skill show                              # Display skill content
 - `claude-code` - Claude Code CLI and Desktop (`~/.claude/skills/nlm-skill/`)
 - `cursor` - Cursor AI editor (`~/.cursor/skills/nlm-skill/`)
 - `opencode` - OpenCode AI assistant (`~/.config/opencode/skills/nlm-skill/`)
-- `agents` - Generic agent skill for Gemini CLI, Codex, and others (`~/.agents/skills/nlm-skill/`)
+- `agents` - Generic agent skill for Codex, ChatGPT desktop, and others (`~/.agents/skills/nlm-skill/`)
 - `antigravity` - Antigravity agent framework (`~/.gemini/antigravity/skills/nlm-skill/`)
 - `cline` - Cline CLI terminal agent (`~/.cline/skills/nlm-skill/`)
 - `openclaw` - OpenClaw AI agent framework (`~/.openclaw/workspace/skills/nlm-skill/`)
@@ -820,7 +829,7 @@ available for project-local skills.
 # Install for Claude Code at user level
 nlm skill install claude-code
 
-# Install for Codex/Gemini CLI at project level
+# Install for Codex / Agents at project level
 nlm skill install agents --level project
 
 # Check what's installed
@@ -838,7 +847,7 @@ nlm skill show | head -50
 - `SKILL.md` - Main skill file with Gemini Notebook CLI/MCP documentation
 - `references/` - Additional documentation, including command, troubleshooting, workflow, Studio prompting, and remote MCP guides
 
-For Gemini CLI (v0.33.1+) and Codex, it installs to `~/.agents/skills/nlm-skill/SKILL.md` — the cross-tool compatible path.
+For Codex and ChatGPT desktop, it installs to `~/.agents/skills/nlm-skill/SKILL.md` — the cross-tool compatible path.
 
 **Note:** If the parent directory doesn't exist (e.g., `~/.claude/` for Claude Code), the installer will prompt you to either create it, switch to project-level installation, or cancel.
 
@@ -901,7 +910,7 @@ nlm setup add github-copilot            # Current VS Code workspace
 nlm setup add claude-desktop            # Add to detected Claude Desktop profile(s)
 nlm setup add claude-desktop --profile 3p  # Select Relay AI / 3P explicitly
 nlm setup remove claude-desktop --profile regular  # Remove from regular explicitly
-nlm setup add gemini                    # Add to Gemini CLI config
+nlm setup add gemini-app                # Guided Local MCP setup for Gemini desktop app
 nlm setup add cursor                    # Add to Cursor config
 nlm setup add windsurf                  # Add to Windsurf config
 nlm setup add cline                     # Add to Cline CLI config
@@ -928,7 +937,7 @@ scope. Codex CLI and the ChatGPT desktop app share one MCP config on the same
 host. GitHub Copilot uses the VS Code user profile in the wizard; its direct
 command without `--scope user` configures the current workspace.
 
-**Supported Clients:** claude-code, claude-desktop, gemini, cursor, windsurf, cline, antigravity, codex, github-copilot, opencode
+**Supported Clients:** claude-code, claude-desktop, gemini-app (guided), cursor, windsurf, cline, antigravity, codex, github-copilot, opencode
 
 **Wizard menu:** Show my tools' status · Add the MCP to my tools/agents · Add the skill to my tools/agents · Remove an MCP or skill · Copy MCP setup for a tool not listed · Exit. Only detected tools are listed; nothing is pre-selected in the connect and remove lists; Esc goes back. The wizard needs a real terminal (it exits with a hint when run non-interactively).
 
@@ -1089,7 +1098,7 @@ nlm create mindmap <notebook-id> --confirm
 nlm create slides <notebook-id> --confirm
 nlm create infographic <notebook-id> --confirm
 nlm create comic <notebook-id> --confirm
-nlm create site <notebook-id> --focus "Detailed creative UX brief..." --confirm
+nlm create site <notebook-id> --confirm
 
 # Check all statuses
 nlm status artifacts <notebook-id> --full
